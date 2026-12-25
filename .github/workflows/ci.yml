@@ -20,6 +20,17 @@ on:
     branches: [elemont, audit-impl]
   pull_request:
 
+# Least privilege: every job only reads the repository.
+permissions:
+  contents: read
+
+# A newer push to the same pull request supersedes the older run, so cancel
+# it. Pushes to elemont / audit-impl are never cancelled: each gets its own
+# full run (the group includes the commit SHA for non-PR events).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # go.mod pins the toolchain; keep this in sync with it.
 env:
   GO_VERSION: "1.25.13"
@@ -44,7 +55,9 @@ jobs:
   test:
     name: unit tests (fork packages)
     runs-on: ubuntu-latest
-    needs: build
+    # No `needs: build`: this job compiles everything it tests by itself and
+    # uses nothing the build job produces, so it runs in parallel with it. The
+    # workflow still fails if any job fails.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -68,9 +81,28 @@ jobs:
         run: go test ./eth/protocols/snap -run 'TestDecodeResponseListLimits|TestDecodeTrieNodePathsLimits'
 
   race:
-    name: race detector (concurrency-sensitive packages)
+    name: race (${{ matrix.shard.name }})
     runs-on: ubuntu-latest
-    needs: build
+    # Runs in parallel with build + vet (see the note on the test job).
+    #
+    # The race step used to be one `go test -race` over four patterns and was
+    # the critical path (~4 min). It is split into shards by pattern, balanced
+    # by measured time (rpc ~148s, core/state ~133s, core/types ~51s,
+    # core/vm ~16s), so the slow packages run on separate runners. The union
+    # of the shard patterns is exactly the original list:
+    #   ./core/types/... ./core/state/... ./core/vm/... ./rpc/...
+    # Do not add a package to one shard without it being in that list, and
+    # keep every pattern in exactly one shard.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - name: rpc
+            packages: ./rpc/...
+          - name: core-state
+            packages: ./core/state/...
+          - name: core-types-vm
+            packages: ./core/types/... ./core/vm/...
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -88,9 +120,22 @@ jobs:
         # runner. They pass on isolated re-run. If one trips the job, re-run;
         # do not treat a single -race failure in those as a real regression
         # without reproducing it in isolation first.
+        env:
+          PACKAGES: ${{ matrix.shard.packages }}
+        # $PACKAGES is deliberately unquoted: it holds several patterns.
+        run: go test -race $PACKAGES
+
+  race-result:
+    # Keeps the original single check name reporting, and is green only if
+    # every race shard passed.
+    name: race detector (concurrency-sensitive packages)
+    runs-on: ubuntu-latest
+    needs: race
+    if: always()
+    steps:
+      - name: all race shards passed
+        env:
+          RESULT: ${{ needs.race.result }}
         run: |
-          go test -race \
-            ./core/types/... \
-            ./core/state/... \
-            ./core/vm/... \
-            ./rpc/...
+          echo "race shards result: $RESULT"
+          test "$RESULT" = success
