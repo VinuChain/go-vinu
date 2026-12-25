@@ -19,6 +19,7 @@ package state
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -1428,5 +1429,114 @@ func TestStorageOfFailedReads(t *testing.T) {
 	diskdb.Delete(storageRoot[:])
 	if _, proofErr, eachErr, stateErr := read(); proofErr == nil || eachErr == nil || stateErr == nil {
 		t.Errorf("lost root: errors %v, %v, %v", proofErr, eachErr, stateErr)
+	}
+}
+
+// failedSnapshotDB fails to read the snapshot entries for which fail returns true.
+type failedSnapshotDB struct {
+	ethdb.KeyValueStore
+	fail func(key []byte) bool
+}
+
+func (db *failedSnapshotDB) Get(key []byte) ([]byte, error) {
+	if db.fail != nil && db.fail(key) {
+		return nil, errors.New("broken entry")
+	}
+	return db.KeyValueStore.Get(key)
+}
+
+// Tests that values whose snapshot entry can't be read or decoded come from the
+// trie, and that Commit only fails if the trie can't be read either.
+func TestFailedSnapshotReads(t *testing.T) {
+	var (
+		contract = common.HexToAddress("0x01") // has a balance and storage
+		other    = common.HexToAddress("0x02") // has a balance only
+		slot     = common.HexToHash("0x01")
+		accHash  = crypto.Keccak256Hash(contract[:])
+		slotHash = crypto.Keccak256Hash(slot[:])
+	)
+	isAccount := func(key []byte) bool { return bytes.HasPrefix(key, rawdb.SnapshotAccountPrefix) && len(key) == 33 }
+	isStorage := func(key []byte) bool { return bytes.HasPrefix(key, rawdb.SnapshotStoragePrefix) && len(key) == 65 }
+	tests := []struct {
+		name     string
+		fail     func(key []byte) bool
+		damage   func(db ethdb.KeyValueStore)
+		loseTrie bool
+	}{
+		{name: "healthy"},
+		{name: "account", fail: isAccount},
+		{name: "storage", fail: isStorage},
+		{name: "damaged account", damage: func(db ethdb.KeyValueStore) { rawdb.WriteAccountSnapshot(db, accHash, []byte{1}) }},
+		{name: "damaged storage", damage: func(db ethdb.KeyValueStore) { rawdb.WriteStorageSnapshot(db, accHash, slotHash, []byte{0x85, 1}) }},
+		{name: "account and trie", fail: isAccount, loseTrie: true},
+		{name: "storage and trie", fail: isStorage, loseTrie: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			diskdb := rawdb.NewMemoryDatabase()
+			db := NewDatabase(diskdb)
+			state, _ := New(common.Hash{}, db, nil)
+			state.SetBalance(contract, big.NewInt(7))
+			state.SetState(contract, slot, slot)
+			state.SetBalance(other, big.NewInt(1))
+			root, err := state.Commit(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.TrieDB().Commit(root, false, nil); err != nil {
+				t.Fatal(err)
+			}
+			snapdb := &failedSnapshotDB{KeyValueStore: diskdb}
+			snaps, err := snapshot.New(snapdb, db.TrieDB(), 1, root, false, true, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapdb.fail = test.fail
+			if test.damage != nil {
+				test.damage(diskdb)
+			}
+			if test.loseTrie {
+				it := diskdb.NewIterator(nil, nil)
+				defer it.Release()
+				for it.Next() {
+					if key := it.Key(); len(key) == common.HashLength && !bytes.Equal(key, root[:]) {
+						diskdb.Delete(common.CopyBytes(key))
+					}
+				}
+			}
+			run := func(snaps *snapshot.Tree) (*StateDB, common.Hash, error) {
+				state, err := New(root, NewDatabase(diskdb), snaps)
+				if err != nil {
+					t.Fatal(err)
+				}
+				state.GetBalance(contract)
+				state.GetState(contract, slot)
+				state.GetState(contract, common.HexToHash("0xff"))
+				if !test.loseTrie {
+					state.AddBalance(contract, big.NewInt(1))
+				}
+				newRoot, err := state.Commit(false)
+				return state, newRoot, err
+			}
+			state, have, err := run(snaps)
+			if test.loseTrie {
+				if err == nil || !strings.Contains(err.Error(), "missing trie node") {
+					t.Errorf("commit error: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("commit failed: %v", err)
+			}
+			if balance := state.GetBalance(contract); balance.Cmp(big.NewInt(8)) != 0 {
+				t.Errorf("balance %v, want 8", balance)
+			}
+			if value := state.GetState(contract, slot); value != slot {
+				t.Errorf("slot %x, want %x", value, slot)
+			}
+			if _, want, err := run(nil); err != nil || have != want {
+				t.Errorf("root %x, want %x (%v)", have, want, err)
+			}
+		})
 	}
 }

@@ -290,6 +290,11 @@ func (dl *diskLayer) proveRange(stats *generatorStats, root common.Hash, prefix 
 			}
 		}
 	}
+	// Don't take a failed read for the end of the range, entries after it would stay
+	if err := iter.Error(); err != nil {
+		log.Error("Failed to iterate snapshot, generation paused", "kind", kind, "err", err)
+		return nil, err
+	}
 	// Update metrics for database iteration and merkle proving
 	if kind == "storage" {
 		snapStorageSnapReadCounter.Inc(time.Since(start).Nanoseconds())

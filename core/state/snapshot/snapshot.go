@@ -553,6 +553,10 @@ func diffToDisk(bottom *diffLayer) *diskLayer {
 				}
 			}
 		}
+		// Slots that are left behind would come back if the account is created again
+		if err := it.Error(); err != nil {
+			log.Crit("Failed to iterate storage deletions", "err", err)
+		}
 		it.Release()
 	}
 	// Push all updated accounts into the database

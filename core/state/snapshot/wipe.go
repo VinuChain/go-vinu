@@ -133,7 +133,11 @@ func wipeKeyRange(db ethdb.KeyValueStore, kind string, prefix []byte, origin []b
 			}
 		}
 	}
+	err := it.Error()
 	it.Release()
+	if err != nil {
+		return err
+	}
 	if err := batch.Write(); err != nil {
 		return err
 	}
