@@ -470,10 +470,15 @@ func TestClientNotificationStorm(t *testing.T) {
 	server := newTestServer()
 	defer server.Stop()
 
-	doTest := func(count int, wantError bool) {
+	// If wantError is set, the test stops reading after this many notifications. At
+	// that point 22,000 are still unread, 2,000 more than the buffer holds, so it
+	// overflows whichever side is faster.
+	const readBeforeOverflow = 2000
+	doTest := func(t *testing.T, count int, wantError bool) {
 		client := DialInProc(server)
 		defer client.Close()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		// This only stops a hang, it is far more than a loaded runner needs.
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 
 		// Subscribe on the server. It will start sending many notifications
@@ -486,7 +491,11 @@ func TestClientNotificationStorm(t *testing.T) {
 		defer sub.Unsubscribe()
 
 		// Process each notification, try to run a call in between each of them.
-		for i := 0; i < count; i++ {
+		reads := count
+		if wantError {
+			reads = readBeforeOverflow
+		}
+		for i := 0; i < reads; i++ {
 			select {
 			case val := <-nc:
 				if val != i {
@@ -499,23 +508,39 @@ func TestClientNotificationStorm(t *testing.T) {
 					t.Fatalf("(%d/%d) got unexpected error %q", i, count, err)
 				}
 				return
+			case <-ctx.Done():
+				t.Fatalf("(%d/%d) no notification: %v", i, count, ctx.Err())
 			}
 			var r int
-			err := client.CallContext(ctx, &r, "nftest_echo", i)
-			if err != nil {
-				if !wantError {
-					t.Fatalf("(%d/%d) call error: %v", i, count, err)
-				}
-				return
+			if err := client.CallContext(ctx, &r, "nftest_echo", i); err != nil {
+				t.Fatalf("(%d/%d) call error: %v", i, count, err)
 			}
 		}
-		if wantError {
-			t.Fatalf("didn't get expected error")
+		if !wantError {
+			return
+		}
+		// Nothing reads the notifications anymore. Calls must keep working until the
+		// buffer overflows and the subscription fails.
+		for i := 0; ; i++ {
+			select {
+			case err := <-sub.Err():
+				if err != ErrSubscriptionQueueOverflow {
+					t.Fatalf("got error %q, want %q", err, ErrSubscriptionQueueOverflow)
+				}
+				return
+			default:
+			}
+			var r int
+			if err := client.CallContext(ctx, &r, "nftest_echo", i); err != nil {
+				t.Fatalf("call %d error while waiting for the overflow: %v", i, err)
+			}
 		}
 	}
 
-	doTest(8000, false)
-	doTest(24000, true)
+	t.Run("reading", func(t *testing.T) { doTest(t, 8000, false) })
+	t.Run("overflow", func(t *testing.T) {
+		doTest(t, readBeforeOverflow+maxClientSubscriptionBuffer+2000, true)
+	})
 }
 
 func TestClientSetHeader(t *testing.T) {
