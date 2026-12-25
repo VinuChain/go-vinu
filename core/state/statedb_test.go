@@ -31,7 +31,9 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
+	"github.com/ethereum/go-ethereum/core/state/snapshot"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 )
 
 // Tests that updating a state trie does not leak any database writes prior to
@@ -968,5 +970,77 @@ func TestStateDBCreatedInThisTransaction(t *testing.T) {
 	state.Prepare(common.Hash{}, 1)
 	if state.CreatedInThisTransaction(addr) {
 		t.Fatal("Prepare did not reset current-transaction creation markers")
+	}
+}
+
+// Tests that a state whose snapshot layer went stale reads the same values as a
+// state that only uses the trie.
+func TestStaleSnapshotReadsMatchTrie(t *testing.T) {
+	var (
+		diskdb = rawdb.NewMemoryDatabase()
+		db     = NewDatabase(diskdb)
+		addrs  = make([]common.Address, 64)
+		slot   = common.HexToHash("0x01")
+	)
+	for i := range addrs {
+		addrs[i] = common.BytesToAddress(crypto.Keccak256([]byte{byte(i)}))
+	}
+	// commit applies the change on top of root and returns the new root
+	var snaps *snapshot.Tree
+	commit := func(root common.Hash, layers int, change func(*StateDB)) common.Hash {
+		t.Helper()
+		state, err := NewWithSnapLayers(root, db, snaps, layers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		change(state)
+		if root, err = state.Commit(false); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	root := commit(common.Hash{}, 0, func(s *StateDB) {
+		for i, addr := range addrs {
+			s.SetBalance(addr, big.NewInt(int64(i+1)))
+			s.SetState(addr, slot, common.BigToHash(big.NewInt(int64(i+1000))))
+		}
+	})
+	snaps, err := snapshot.New(diskdb, db.TrieDB(), 1, root, false, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	touch := func(value int64) func(*StateDB) {
+		return func(s *StateDB) { s.SetBalance(addrs[0], big.NewInt(value)) }
+	}
+	// Persist once to drop the finished generator, it would force every cap to disk
+	root = commit(root, 0, touch(5000))
+
+	// Stack up three layers, hold on to the lowest one and flatten into it
+	held := commit(root, 128, touch(5001))
+	state, err := New(held, db, snaps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := commit(commit(held, 128, touch(5002)), 128, touch(5003))
+	if err := snaps.Cap(head, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.snap.Account(crypto.Keccak256Hash(addrs[0].Bytes())); err != snapshot.ErrSnapshotStale {
+		t.Fatalf("held snapshot is not stale: %v", err)
+	}
+	want, err := New(held, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, addr := range addrs {
+		if have, want := state.GetBalance(addr), want.GetBalance(addr); have.Cmp(want) != 0 {
+			t.Errorf("account %d: balance %v, want %v", i, have, want)
+		}
+		if have, want := state.GetState(addr, slot), want.GetState(addr, slot); have != want {
+			t.Errorf("account %d: slot %x, want %x", i, have, want)
+		}
+	}
+	if err := state.Error(); err != nil {
+		t.Errorf("state error: %v", err)
 	}
 }
