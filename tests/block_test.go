@@ -17,6 +17,7 @@
 package tests
 
 import (
+	"regexp"
 	"testing"
 )
 
@@ -24,14 +25,6 @@ func TestBlockchain(t *testing.T) {
 	t.Parallel()
 
 	bt := new(testMatcher)
-	// General state tests are 'exported' as blockchain tests, but we can run them natively.
-	// For speedier CI-runs, the line below can be uncommented, so those are skipped.
-	// For now, in hardfork-times (Berlin), we run the tests both as StateTests and
-	// as blockchain tests, since the latter also covers things like receipt root
-	bt.skipLoad(`^GeneralStateTests/`)
-
-	// Skip random failures due to selfish mining test
-	bt.skipLoad(`.*bcForgedTest/bcForkUncle\.json`)
 
 	// Slow tests
 	bt.slow(`.*bcExploitTest/DelegateCallSpam.json`)
@@ -41,20 +34,38 @@ func TestBlockchain(t *testing.T) {
 	bt.slow(`.*/bcGasPricerTest/RPC_API_Test.json`)
 	bt.slow(`.*/bcWalletTest/`)
 
-	// Very slow test
-	bt.skipLoad(`.*/stTimeConsuming/.*`)
-	// test takes a lot for time and goes easily OOM because of sha3 calculation on a huge range,
-	// using 4.6 TGas
-	bt.skipLoad(`.*randomStatetest94.json.*`)
-	bt.walk(t, blockTestDir, func(t *testing.T, name string, test *BlockTest) {
+	// Most state tests also exist as block tests in the GeneralStateTests folder. They run
+	// in both forms, because block tests cover things like the receipt root as well.
+	bt.skipLoad(`^GeneralStateTests/stTimeConsuming/CALLBlake2f_MaxRounds`, "takes more than 4 minutes")
+	bt.walk(t, blockTestDir, runBlockTest(bt, ""))
+}
+
+// TestLegacyBlockchain runs the block tests made before Istanbul. Apart from
+// sloadGasCost in TestBlockchain, only these cover ordinary blocks under the rules from
+// Frontier to Constantinople, such as their block rewards and receipts.
+func TestLegacyBlockchain(t *testing.T) {
+	t.Parallel()
+
+	bt := new(testMatcher)
+	bt.skipLoad(`^GeneralStateTests/`, "TestState runs the state tests that these are made from")
+	// Some of these old tests don't name the expected error, or how the blocks are sealed.
+	bt.walk(t, legacyBlockTestDir, runBlockTest(bt, `^InvalidBlocks/bcForgedTest/(bcForkBlockTest|bcForkUncle|bcInvalidRLPTest)\.json`))
+}
+
+// runBlockTest returns the function that runs a block test. The pattern incomplete matches the
+// tests that don't have to pass checkComplete.
+func runBlockTest(bt *testMatcher, incomplete string) func(t *testing.T, name string, test *BlockTest) {
+	return func(t *testing.T, name string, test *BlockTest) {
+		if incomplete == "" || !regexp.MustCompile(incomplete).MatchString(name) {
+			if err := test.checkComplete(); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := bt.checkFailure(t, test.Run(false)); err != nil {
 			t.Errorf("test without snapshotter failed: %v", err)
 		}
 		if err := bt.checkFailure(t, test.Run(true)); err != nil {
 			t.Errorf("test with snapshotter failed: %v", err)
 		}
-	})
-	// There is also a LegacyTests folder, containing blockchain tests generated
-	// prior to Istanbul. However, they are all derived from GeneralStateTests,
-	// which run natively, so there's no reason to run them here.
+	}
 }

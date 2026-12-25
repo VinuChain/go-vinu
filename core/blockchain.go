@@ -671,6 +671,12 @@ func (bc *BlockChain) CurrentFastBlock() *types.Block {
 	return bc.currentFastBlock.Load().(*types.Block)
 }
 
+// SetValidator replaces the block validator. It must be called before any block is
+// inserted. Only the Ethereum block tests use it.
+func (bc *BlockChain) SetValidator(validator Validator) {
+	bc.validator = validator
+}
+
 // Validator returns the current validator.
 func (bc *BlockChain) Validator() Validator {
 	return bc.validator

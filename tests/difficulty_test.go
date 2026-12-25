@@ -18,6 +18,7 @@ package tests
 
 import (
 	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -42,21 +43,19 @@ func TestDifficulty(t *testing.T) {
 	t.Parallel()
 
 	dt := new(testMatcher)
-	// Not difficulty-tests
-	dt.skipLoad("hexencodetest.*")
-	dt.skipLoad("crypto.*")
-	dt.skipLoad("blockgenesistest\\.json")
-	dt.skipLoad("genesishashestest\\.json")
-	dt.skipLoad("keyaddrtest\\.json")
-	dt.skipLoad("txtest\\.json")
+	dt.skipLoad("hexencodetest.*", "not a difficulty test")
+	dt.skipLoad("crypto.*", "not a difficulty test")
+	dt.skipLoad("blockgenesistest\\.json", "not a difficulty test")
+	dt.skipLoad("genesishashestest\\.json", "not a difficulty test")
+	dt.skipLoad("keyaddrtest\\.json", "not a difficulty test")
+	dt.skipLoad("txtest\\.json", "not a difficulty test")
 
-	// files are 2 years old, contains strange values
-	dt.skipLoad("difficultyCustomHomestead\\.json")
-	dt.skipLoad("difficultyMorden\\.json")
-	dt.skipLoad("difficultyOlimpic\\.json")
+	dt.skipLoad("difficultyOlimpic\\.json", "Olympic, the test network before Frontier, had a block time limit that geth doesn't support")
 
 	dt.config("Ropsten", *params.RopstenChainConfig)
-	dt.config("Morden", *params.RopstenChainConfig)
+	dt.config("Morden", params.ChainConfig{
+		HomesteadBlock: big.NewInt(494000),
+	})
 	dt.config("Frontier", params.ChainConfig{})
 
 	dt.config("Homestead", params.ChainConfig{
@@ -81,8 +80,13 @@ func TestDifficulty(t *testing.T) {
 	dt.walk(t, difficultyTestDir, func(t *testing.T, name string, test *DifficultyTest) {
 		cfg := dt.findConfig(t)
 		if test.ParentDifficulty.Cmp(params.MinimumDifficulty) < 0 {
+			// Only these files have such tests, with these three values. Any other is wrong.
+			custom := strings.HasPrefix(name, "difficultyCustomHomestead.json/") || strings.HasPrefix(name, "difficultyCustomMainNetwork.json/")
+			d := test.ParentDifficulty.Int64()
+			if !custom || d != 1000 && d != 2048 && d != 4000 {
+				t.Fatalf("parent difficulty %v is below the minimum", d)
+			}
 			t.Skip("difficulty below minimum")
-			return
 		}
 		if err := dt.checkFailure(t, test.Run(cfg)); err != nil {
 			t.Error(err)

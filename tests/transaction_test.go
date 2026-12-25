@@ -26,25 +26,21 @@ func TestTransaction(t *testing.T) {
 	t.Parallel()
 
 	txt := new(testMatcher)
-	// These can't be parsed, invalid hex in RLP
-	txt.skipLoad("^ttWrongRLP/.*")
+	txt.skipLoad(`^ttWrongRLP/(TRANSCT__WrongCharAtRLP_\d|RLPWrongData|RLPWrongAddress)\.json`, "invalid hex in the RLP, so the file can't be read")
 	// We don't allow more than uint64 in gas amount
 	// This is a pseudo-consensus vulnerability, but not in practice
 	// because of the gas limit
-	txt.skipLoad("^ttGasLimit/TransactionWithGasLimitxPriceOverflow.json")
-	// We _do_ allow more than uint64 in gas price, as opposed to the tests
-	// This is also not a concern, as long as tx.Cost() uses big.Int for
-	// calculating the final cozt
-	txt.skipLoad(".*TransactionWithGasPriceOverflow.*")
+	txt.skipLoad("^ttGasLimit/TransactionWithGasLimitxPriceOverflow.json", "gas limit above uint64")
+	// The tests don't allow gas prices above 256 bits. We decode them, which is not a
+	// concern: tx.Cost() uses big.Int, and no account has the balance to pay for it.
+	txt.skipLoad(".*TransactionWithGasPriceOverflow.*", "gas price above 256 bits, which geth only rejects later, by the balance check")
 
 	// The nonce is too large for uint64. Not a concern, it means geth won't
 	// accept transactions at a certain point in the distant future
-	txt.skipLoad("^ttNonce/TransactionWithHighNonce256.json")
+	txt.skipLoad("^ttNonce/TransactionWithHighNonce256.json", "nonce above uint64")
 
-	// The value is larger than uint64, which according to the test is invalid.
-	// Geth accepts it, which is not a consensus issue since we use big.Int's
-	// internally to calculate the cost
-	txt.skipLoad("^ttValue/TransactionWithHighValueOverflow.json")
+	// Values above 256 bits are like gas prices above 256 bits, see there.
+	txt.skipLoad("^ttValue/TransactionWithHighValueOverflow.json", "value above 256 bits, which geth only rejects later, by the balance check")
 	txt.walk(t, transactionTestDir, func(t *testing.T, name string, test *TransactionTest) {
 		cfg := params.MainnetChainConfig
 		if err := txt.checkFailure(t, test.Run(cfg)); err != nil {

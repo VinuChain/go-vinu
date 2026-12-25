@@ -36,11 +36,15 @@ import (
 var (
 	baseDir            = filepath.Join(".", "testdata")
 	blockTestDir       = filepath.Join(baseDir, "BlockchainTests")
+	legacyBlockTestDir = filepath.Join(baseDir, "LegacyTests", "Constantinople", "BlockchainTests")
 	stateTestDir       = filepath.Join(baseDir, "GeneralStateTests")
 	legacyStateTestDir = filepath.Join(baseDir, "LegacyTests", "Constantinople", "GeneralStateTests")
 	transactionTestDir = filepath.Join(baseDir, "TransactionTests")
 	rlpTestDir         = filepath.Join(baseDir, "RLPTests")
 	difficultyTestDir  = filepath.Join(baseDir, "BasicTests")
+
+	// CI sets this, so that missing test data is a failure instead of a skipped test.
+	requireTestData = os.Getenv("REQUIRE_TESTDATA") != ""
 )
 
 func readJSON(reader io.Reader, value interface{}) error {
@@ -90,7 +94,7 @@ func findLine(data []byte, offset int64) (line int) {
 type testMatcher struct {
 	configpat      []testConfig
 	failpat        []testFailure
-	skiploadpat    []*regexp.Regexp
+	skiploadpat    []testSkip
 	slowpat        []*regexp.Regexp
 	runonlylistpat *regexp.Regexp
 }
@@ -100,9 +104,20 @@ type testConfig struct {
 	config params.ChainConfig
 }
 
+type testSkip struct {
+	p      *regexp.Regexp
+	reason string
+}
+
 type testFailure struct {
 	p      *regexp.Regexp
 	reason string
+}
+
+// testFormat is implemented by all test types.
+type testFormat interface {
+	// checkFormat fails if the test has fields that the test type doesn't know.
+	checkFormat(in json.RawMessage) error
 }
 
 // skipShortMode skips tests matching when the -short flag is used.
@@ -111,8 +126,11 @@ func (tm *testMatcher) slow(pattern string) {
 }
 
 // skipLoad skips JSON loading of tests matching the pattern.
-func (tm *testMatcher) skipLoad(pattern string) {
-	tm.skiploadpat = append(tm.skiploadpat, regexp.MustCompile(pattern))
+func (tm *testMatcher) skipLoad(pattern string, reason string) {
+	if reason == "" {
+		panic("empty skip reason")
+	}
+	tm.skiploadpat = append(tm.skiploadpat, testSkip{regexp.MustCompile(pattern), reason})
 }
 
 // fails adds an expected failure for tests matching the pattern.
@@ -145,22 +163,24 @@ func (tm *testMatcher) findSkip(name string) (reason string, skipload bool) {
 			}
 		}
 	}
-	for _, re := range tm.skiploadpat {
-		if re.MatchString(name) {
-			return "skipped by skipLoad", true
+	for _, skip := range tm.skiploadpat {
+		if skip.p.MatchString(name) {
+			return skip.reason, true
 		}
 	}
 	return "", false
 }
 
-// findConfig returns the chain config matching defined patterns.
+// findConfig returns the chain config matching defined patterns. It fails if there is none,
+// because the test would run with the wrong rules.
 func (tm *testMatcher) findConfig(t *testing.T) *params.ChainConfig {
 	for _, m := range tm.configpat {
 		if m.p.MatchString(t.Name()) {
 			return &m.config
 		}
 	}
-	return new(params.ChainConfig)
+	t.Fatal("no chain config for this test")
+	return nil
 }
 
 // checkFailure checks whether a failure is expected.
@@ -191,18 +211,28 @@ func (tm *testMatcher) walk(t *testing.T, dir string, runTest interface{}) {
 	// Walk the directory.
 	dirinfo, err := os.Stat(dir)
 	if os.IsNotExist(err) || !dirinfo.IsDir() {
+		if requireTestData {
+			t.Fatalf("no test files in %s", dir)
+		}
 		fmt.Fprintf(os.Stderr, "can't find test files in %s, did you clone the tests submodule?\n", dir)
 		t.Skip("missing test files")
 	}
+	found := false
 	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
 		name := filepath.ToSlash(strings.TrimPrefix(path, dir+string(filepath.Separator)))
 		if info.IsDir() {
-			if _, skipload := tm.findSkip(name + "/"); skipload {
+			if reason, skipload := tm.findSkip(name + "/"); skipload {
+				// Show the folder in the results, so that it can't be missed.
+				t.Run(name, func(t *testing.T) { t.Skipf("%d files: %s", countTestFiles(path), reason) })
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		if filepath.Ext(path) == ".json" {
+			found = true
 			t.Run(name, func(t *testing.T) { tm.runTestFile(t, path, name, runTest) })
 		}
 		return nil
@@ -210,6 +240,20 @@ func (tm *testMatcher) walk(t *testing.T, dir string, runTest interface{}) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if requireTestData && !found {
+		t.Fatalf("no test files in %s", dir)
+	}
+}
+
+// countTestFiles returns the number of test files in a directory and its subdirectories.
+func countTestFiles(dir string) (n int) {
+	filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if err == nil && !info.IsDir() && filepath.Ext(path) == ".json" {
+			n++
+		}
+		return nil
+	})
+	return n
 }
 
 func (tm *testMatcher) runTestFile(t *testing.T, path, name string, runTest interface{}) {
@@ -222,6 +266,25 @@ func (tm *testMatcher) runTestFile(t *testing.T, path, name string, runTest inte
 		}
 	}
 	t.Parallel()
+
+	// Check that this package knows the format of all tests in the file.
+	var file json.RawMessage
+	if err := readJSONFile(path, &file); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := objectFields(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) == 0 {
+		t.Fatal("no tests in the file")
+	}
+	format := reflect.Zero(reflect.TypeOf(runTest).In(2)).Interface().(testFormat)
+	for key, test := range raw {
+		if err := format.checkFormat(test); err != nil {
+			t.Fatalf("test %s has an unknown format: %v", key, err)
+		}
+	}
 
 	// Load the file as map[string]<testType>.
 	m := makeMapFromTestFunc(runTest)

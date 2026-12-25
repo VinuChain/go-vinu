@@ -21,9 +21,12 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"os"
+	"regexp"
+	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -37,6 +40,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
+	"github.com/ethereum/go-ethereum/trie"
 )
 
 // A BlockTest checks handling of entire blocks.
@@ -60,10 +64,130 @@ type btJSON struct {
 }
 
 type btBlock struct {
-	BlockHeader     *btHeader
-	ExpectException string
-	Rlp             string
-	UncleHeaders    []*btHeader
+	BlockHeader  *btHeader
+	Rlp          string
+	UncleHeaders []*btHeader
+	// The names of the expected errors, by the end of the field's name: empty or ALL for
+	// every network, otherwise the name of the network.
+	expectException map[string]string
+}
+
+func (b *btBlock) UnmarshalJSON(in []byte) error {
+	type fields btBlock // without this method
+	if err := json.Unmarshal(in, (*fields)(b)); err != nil {
+		return err
+	}
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(in, &all); err != nil {
+		return err
+	}
+	b.expectException = make(map[string]string)
+	for name, value := range all {
+		if !strings.HasPrefix(name, "expectException") {
+			continue
+		}
+		var want string
+		if err := json.Unmarshal(value, &want); err != nil {
+			return err
+		}
+		b.expectException[strings.TrimPrefix(name, "expectException")] = want
+	}
+	return nil
+}
+
+// wantError returns the name of the error that a block has to be rejected with. It is empty
+// if the test doesn't name one.
+func (t *BlockTest) wantError(b *btBlock) string {
+	for _, network := range []string{"", "ALL", t.json.Network} {
+		if want := b.expectException[network]; want != "" {
+			return want
+		}
+	}
+	return ""
+}
+
+// checkComplete fails if the test doesn't say how the blocks are sealed, or which error an
+// invalid block is rejected with.
+func (t *BlockTest) checkComplete() error {
+	if t.json.SealEngine == "" {
+		return errors.New("no seal engine")
+	}
+	for i := range t.json.Blocks {
+		if b := &t.json.Blocks[i]; (b.BlockHeader == nil) != (t.wantError(b) != "") {
+			return fmt.Errorf("block %d: needs either a header or an expected error", i)
+		}
+	}
+	return nil
+}
+
+// blockErrors has the names of errors in the tests, and what geth's errors for them start
+// with. Both are regular expressions. If there is more than one error for a name, geth finds
+// another fault first in some of the blocks. The names of the RLP errors also have the field
+// with the wrong value, which isn't compared.
+var blockErrors = []struct{ names, errors string }{
+	{`ExtraDataIncorrectDAO`, `bad DAO pro-fork extra-data`},
+	{`ExtraDataTooBig`, `extra-data too long`},
+	{`InvalidBlockNonce`, `invalid mix digest`},
+	{`InvalidDifficulty`, `invalid difficulty`},
+	{`InvalidDifficulty_TooLarge`, `invalid difficulty|unknown ancestor`},
+	{`InvalidGasLimit`, `invalid gas limit|invalid gasLimit`},
+	{`InvalidGasLimit2`, `invalid gas limit|invalid baseFee before fork`},
+	{`InvalidGasUsed`, `invalid gas used`},
+	{`InvalidLogBloom`, `invalid bloom`},
+	{`InvalidNumber`, `invalid block number`},
+	{`InvalidReceiptsStateRoot`, `invalid receipt root`},
+	{`InvalidStateRoot`, `invalid merkle root`},
+	{`InvalidTimestamp(OlderParent)?`, `timestamp older than parent`},
+	{`InvalidTransactionsRoot|TRANSACTION_VALUE_TOO(LARGE|SHORT)`, `transaction root hash mismatch`},
+	{`TooMuchGasUsed`, `invalid gasUsed`},
+	{`UnknownParent2?`, `unknown ancestor`},
+
+	{`InvalidUnclesHash`, `uncle root hash mismatch`},
+	{`InvalidUncleParentHash`, `uncle's parent is not ancestor|uncle is ancestor`},
+	{`TooManyUncles`, `too many uncles`},
+	{`UncleInChain`, `duplicate uncle|uncle is ancestor`},
+	{`UncleIsAncestor`, `uncle is ancestor`},
+	{`UncleIsBrother`, `duplicate uncle|uncle's parent is not ancestor`},
+	{`UncleParentIsNotAncestor|UncleTooOld`, `uncle's parent is not ancestor`},
+
+	{`1559BlockImportImpossible_BaseFeeWrong`, `invalid baseFee: have`},
+	{`1559BlockImportImpossible_HeaderIsLegacy`, `invalid baseFee before fork`},
+	{`1559BlockImportImpossible_TargetGas(High|Low)`, `invalid gas limit`},
+	{`LegacyBlockImportImpossible2?`, `header is missing baseFee`},
+
+	{`BlockGasLimitReached`, `could not apply tx .*: gas limit reached`},
+	{`IntrinsicGas`, `could not apply tx .*: intrinsic gas too low`},
+	{`InvalidTransactionVRS`, `could not apply tx .*: invalid transaction v, r, s values`},
+
+	{`RLP_ELEMENT_LARGER_CONTAININGLIST_(OVER|UNDER)SIZE`, `rlp: element is larger than containing list`},
+	{`RLP_ExpectedInputList_(EXTBLOCK|HEADER_.*|TRANSACTION_.*)`, `rlp: expected input list`},
+	{`RLP_ExpectedInputList_TXDATA_.*`, `transaction type not supported`},
+	{`RLP_ExpectedInputString_.*`, `rlp: expected input string or byte`},
+	{`RLP_InputContainsMoreThanOneValue`, `rlp: input contains more than one value`},
+	{`RLP_InputList_TooManyElements_HEADER_.*`, `rlp: element is larger than containing list`},
+	{`RLP_InputList_TooManyElements_TXDATA_.*`, `rlp: input list has too many elements`},
+	{`RLP_InputString_TooLong_.*`, `rlp: input string too long`},
+	{`RLP_InputString_TooShort_.*`, `rlp: input string too short`},
+	{`RLP_NonCanonicalINT_LeadingZeros_.*`, `rlp: non-canonical integer`},
+	{`RLP_NonCanonical_SizeInfo_.*`, `rlp: non-canonical size information`},
+	{`RLP_VALUESIZE_MORE_AVAILABLEINPUTLENGTH`, `rlp: value size exceeds available input length`},
+}
+
+// checkRejection fails if an invalid block was rejected with another error than expected.
+func (t *BlockTest) checkRejection(b *btBlock, err error) error {
+	name := t.wantError(b)
+	if name == "" {
+		return nil // see checkComplete
+	}
+	for _, e := range blockErrors {
+		if matched, _ := regexp.MatchString("^("+e.names+")$", name); matched {
+			if matched, _ := regexp.MatchString("^("+e.errors+")", err.Error()); matched {
+				return nil
+			}
+			return fmt.Errorf("wrong error: got %q, want %s", err, name)
+		}
+	}
+	return fmt.Errorf("unknown expected error %s, got %q", name, err)
 }
 
 //go:generate gencodec -type btHeader -field-override btHeaderMarshaling -out gen_btheader.go
@@ -117,10 +241,14 @@ func (t *BlockTest) Run(snapshotter bool) error {
 		return fmt.Errorf("genesis block state root does not match test: computed=%x, test=%x", gblock.Root().Bytes()[:6], t.json.Genesis.StateRoot[:6])
 	}
 	var engine consensus.Engine
-	if t.json.SealEngine == "NoProof" {
+	switch t.json.SealEngine {
+	case "NoProof", "":
 		engine = ethash.NewFaker()
-	} else {
+	case "Ethash":
 		engine = ethash.NewShared()
+	default:
+		// Every block without a valid proof of work would be rejected, whatever it tests.
+		return fmt.Errorf("unknown seal engine %q", t.json.SealEngine)
 	}
 	cache := &core.CacheConfig{TrieCleanLimit: 0}
 	if snapshotter {
@@ -132,6 +260,7 @@ func (t *BlockTest) Run(snapshotter bool) error {
 		return err
 	}
 	defer chain.Stop()
+	chain.SetValidator(&ethereumValidator{chain.Validator()})
 
 	validBlocks, err := t.insertBlocks(chain)
 	if err != nil {
@@ -155,6 +284,39 @@ func (t *BlockTest) Run(snapshotter bool) error {
 		}
 	}
 	return t.validateImportedHeaders(chain, validBlocks)
+}
+
+// ethereumValidator accepts the receipt root of a block as Ethereum computes it.
+// VinuChain receipts have an extra FeeRefund field, so their own root never matches
+// the test data once a block has a transaction. If the block has Ethereum's root, it is
+// replaced with VinuChain's. The chain's own validator then checks everything, in its order.
+type ethereumValidator struct {
+	core.Validator
+}
+
+func (v *ethereumValidator) ValidateState(block *types.Block, statedb *state.StateDB, receipts types.Receipts, usedGas uint64) error {
+	header := block.Header()
+	if root := types.DeriveSha(ethereumReceipts(receipts), trie.NewStackTrie(nil)); root == header.ReceiptHash {
+		header.ReceiptHash = types.DeriveSha(receipts, trie.NewStackTrie(nil))
+	}
+	return v.Validator.ValidateState(block.WithSeal(header), statedb, receipts, usedGas)
+}
+
+// ethereumReceipts encodes receipts without VinuChain's FeeRefund field.
+type ethereumReceipts types.Receipts
+
+func (rs ethereumReceipts) Len() int { return len(rs) }
+
+func (rs ethereumReceipts) EncodeIndex(i int, w *bytes.Buffer) {
+	r := rs[i]
+	status := r.PostState
+	if len(status) == 0 && r.Status == types.ReceiptStatusSuccessful {
+		status = []byte{1}
+	}
+	if r.Type != types.LegacyTxType {
+		w.WriteByte(r.Type)
+	}
+	rlp.Encode(w, []interface{}{status, r.CumulativeGasUsed, r.Bloom, r.Logs})
 }
 
 func (t *BlockTest) genesis(config *params.ChainConfig) *core.Genesis {
@@ -190,9 +352,17 @@ func (t *BlockTest) insertBlocks(blockchain *core.BlockChain) ([]btBlock, error)
 	validBlocks := make([]btBlock, 0)
 	// insert the test blocks, which will execute all transactions
 	for bi, b := range t.json.Blocks {
-		cb, err := b.decode()
+		data, err := hexutil.Decode(b.Rlp)
 		if err != nil {
+			// This is a fault in the test, and not an invalid block.
+			return nil, fmt.Errorf("block (index %d) has no valid hex: %v", bi, err)
+		}
+		cb := new(types.Block)
+		if err := rlp.DecodeBytes(data, cb); err != nil {
 			if b.BlockHeader == nil {
+				if err := t.checkRejection(&b, err); err != nil {
+					return nil, fmt.Errorf("block (index %d): %v", bi, err)
+				}
 				continue // OK - block is supposed to be invalid, continue with next block
 			} else {
 				return nil, fmt.Errorf("block RLP decoding failed when expected to succeed: %v", err)
@@ -203,6 +373,9 @@ func (t *BlockTest) insertBlocks(blockchain *core.BlockChain) ([]btBlock, error)
 		i, err := blockchain.InsertChain(blocks)
 		if err != nil {
 			if b.BlockHeader == nil {
+				if err := t.checkRejection(&b, err); err != nil {
+					return nil, fmt.Errorf("block (index %d): %v", bi, err)
+				}
 				continue // OK - block is supposed to be invalid, continue with next block
 			} else {
 				return nil, fmt.Errorf("block #%v insertion into chain failed: %v", blocks[i].Number(), err)
@@ -211,10 +384,10 @@ func (t *BlockTest) insertBlocks(blockchain *core.BlockChain) ([]btBlock, error)
 		if b.BlockHeader == nil {
 			if data, err := json.MarshalIndent(cb.Header(), "", "  "); err == nil {
 				fmt.Fprintf(os.Stderr, "block (index %d) insertion should have failed due to: %v:\n%v\n",
-					bi, b.ExpectException, string(data))
+					bi, t.wantError(&b), string(data))
 			}
 			return nil, fmt.Errorf("block (index %d) insertion should have failed due to: %v",
-				bi, b.ExpectException)
+				bi, t.wantError(&b))
 		}
 
 		// validate RLP decoding by checking all values against test file JSON
@@ -272,6 +445,12 @@ func validateHeader(h *btHeader, h2 *types.Header) error {
 	if h.Timestamp != h2.Time {
 		return fmt.Errorf("timestamp: want: %v have: %v", h.Timestamp, h2.Time)
 	}
+	if (h.BaseFeePerGas == nil) != (h2.BaseFee == nil) || h.BaseFeePerGas != nil && h.BaseFeePerGas.Cmp(h2.BaseFee) != 0 {
+		return fmt.Errorf("baseFeePerGas: want: %v have: %v", h.BaseFeePerGas, h2.BaseFee)
+	}
+	if h.Hash != h2.Hash() {
+		return fmt.Errorf("hash: want: %x have: %x", h.Hash, h2.Hash())
+	}
 	return nil
 }
 
@@ -306,20 +485,10 @@ func (t *BlockTest) validateImportedHeaders(cm *core.BlockChain, validBlocks []b
 	// block-by-block, so we can only validate imported headers after
 	// all blocks have been processed by BlockChain, as they may not
 	// be part of the longest chain until last block is imported.
-	for b := cm.CurrentBlock(); b != nil && b.NumberU64() != 0; b = cm.GetBlockByHash(b.Header().ParentHash) {
+	for b := cm.CurrentBlock(); b.NumberU64() != 0; b = cm.GetBlockByHash(b.Header().ParentHash) {
 		if err := validateHeader(bmap[b.Hash()].BlockHeader, b.Header()); err != nil {
 			return fmt.Errorf("imported block header validation failed: %v", err)
 		}
 	}
 	return nil
-}
-
-func (bb *btBlock) decode() (*types.Block, error) {
-	data, err := hexutil.Decode(bb.Rlp)
-	if err != nil {
-		return nil, err
-	}
-	var b types.Block
-	err = rlp.DecodeBytes(data, &b)
-	return &b, err
 }
