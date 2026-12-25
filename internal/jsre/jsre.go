@@ -67,6 +67,31 @@ type evalReq struct {
 	done chan bool
 }
 
+// Error is an exception that JS code has thrown. Turning an exception into text can run
+// JS code, which only the event loop may do. So Error holds the finished text.
+type Error struct {
+	msg   string
+	trace string
+	cause error
+}
+
+// Error returns the message and where it was thrown.
+func (e *Error) Error() string { return e.msg }
+
+// String returns the message and the whole stack trace.
+func (e *Error) String() string { return e.trace }
+
+// Unwrap returns the error of a Go function, if the exception came from one.
+func (e *Error) Unwrap() error { return e.cause }
+
+// exportError makes an error usable outside of the event loop. It must be called on it.
+func exportError(err error) error {
+	if ex, ok := err.(*goja.Exception); ok {
+		return &Error{msg: ex.Error(), trace: ex.String(), cause: ex.Unwrap()}
+	}
+	return err
+}
+
 // runtime must be stopped with Stop() after use and cannot be used after stopping
 func New(assetPath string, output io.Writer) *JSRE {
 	re := &JSRE{
@@ -251,9 +276,12 @@ func (re *JSRE) Exec(file string) error {
 	return re.Compile(file, string(code))
 }
 
-// Run runs a piece of JS code.
+// Run runs a piece of JS code. If the code throws an exception, the error is an *Error.
 func (re *JSRE) Run(code string) (v goja.Value, err error) {
-	re.Do(func(vm *goja.Runtime) { v, err = vm.RunString(code) })
+	re.Do(func(vm *goja.Runtime) {
+		v, err = vm.RunString(code)
+		err = exportError(err)
+	})
 	return v, err
 }
 
@@ -287,9 +315,13 @@ func (re *JSRE) Evaluate(code string, w io.Writer) {
 	})
 }
 
-// Compile compiles and then runs a piece of JS code.
+// Compile compiles and then runs a piece of JS code. If the code throws an exception, the
+// error is an *Error.
 func (re *JSRE) Compile(filename string, src string) (err error) {
-	re.Do(func(vm *goja.Runtime) { _, err = compileAndRun(vm, filename, src) })
+	re.Do(func(vm *goja.Runtime) {
+		_, err = compileAndRun(vm, filename, src)
+		err = exportError(err)
+	})
 	return err
 }
 

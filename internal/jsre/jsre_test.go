@@ -17,10 +17,13 @@
 package jsre
 
 import (
+	"errors"
+	"fmt"
 	"io/ioutil"
 	"os"
 	"path"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,6 +93,67 @@ func TestNew(t *testing.T) {
 			t.Fatal("a built-in function is missing")
 		}
 		jsre.Stop(false)
+	}
+}
+
+// Tests that the text of an exception is created on the event loop, because that can run
+// JS code. The timer keeps the event loop busy, so the race detector notices it too.
+func TestErrorText(t *testing.T) {
+	const script = `
+		calls = 0
+		setInterval(function() { ticks++ }, 1)
+		function fail() { throw {toString: function() { calls++; return "testMsg" }} }
+		fail()`
+
+	jsre := New("", os.Stdout)
+	defer jsre.Stop(false)
+	jsre.Set("ticks", 0)
+
+	// The texts have to be the ones of goja
+	var msg, trace string
+	jsre.Do(func(vm *goja.Runtime) {
+		_, err := compileAndRun(vm, "test.js", script)
+		msg, trace = err.Error(), err.(*goja.Exception).String()
+	})
+	if !strings.HasPrefix(msg, "testMsg at ") || !strings.HasPrefix(trace, "testMsg\n\tat ") {
+		t.Fatalf("unexpected texts %q and %q", msg, trace)
+	}
+	calls := func() int64 {
+		val, err := jsre.Run("calls")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return val.ToInteger()
+	}
+	compileErr := jsre.Compile("test.js", script)
+	_, runErr := jsre.Run("fail()")
+
+	before := calls()
+	for i := 0; i < 20; i++ {
+		if compileErr.Error() != msg || runErr.Error() != msg {
+			t.Fatalf("wrong messages %q and %q, want %q", compileErr, runErr, msg)
+		}
+		if have := compileErr.(fmt.Stringer).String(); have != trace {
+			t.Fatalf("wrong stack trace %q, want %q", have, trace)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if n := calls() - before; n != 0 {
+		t.Errorf("reading the errors ran JS code %d times", n)
+	}
+}
+
+// Tests that an error of a Go function can still be recognized after passing through JS.
+func TestErrorCause(t *testing.T) {
+	jsre := New("", os.Stdout)
+	defer jsre.Stop(false)
+
+	cause := errors.New("testMsg")
+	jsre.Do(func(vm *goja.Runtime) {
+		vm.Set("fail", MakeCallback(vm, func(Call) (goja.Value, error) { return nil, cause }))
+	})
+	if _, err := jsre.Run("fail()"); !errors.Is(err, cause) {
+		t.Errorf("got %v, want %v", err, cause)
 	}
 }
 
