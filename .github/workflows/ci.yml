@@ -37,6 +37,7 @@ jobs:
   build:
     name: build + vet
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     concurrency:
       group: ci-build-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -56,6 +57,7 @@ jobs:
   test:
     name: unit tests (fork packages)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     concurrency:
       group: ci-test-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -87,6 +89,9 @@ jobs:
   race:
     name: race detector (concurrency-sensitive packages)
     runs-on: ubuntu-latest
+    # Above Go's own 10-minute limit per package, so a hung test still prints
+    # its stack traces.
+    timeout-minutes: 25
     concurrency:
       group: ci-race-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
