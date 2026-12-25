@@ -770,6 +770,7 @@ func (s *StateDB) Copy() *StateDB {
 		// and force the miner to operate trie-backed only
 		state.snaps = s.snaps
 		state.snap = s.snap
+		state.snapMaxLayers = s.snapMaxLayers
 		// deep copy needed
 		state.snapDestructs = make(map[common.Hash]struct{})
 		for k, v := range s.snapDestructs {

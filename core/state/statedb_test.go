@@ -1044,3 +1044,49 @@ func TestStaleSnapshotReadsMatchTrie(t *testing.T) {
 		t.Errorf("state error: %v", err)
 	}
 }
+
+// Tests that committing a copied state keeps as many snapshot layers in memory as
+// committing the original would.
+func TestCopyKeepsSnapshotLayers(t *testing.T) {
+	var (
+		diskdb = rawdb.NewMemoryDatabase()
+		db     = NewDatabase(diskdb)
+		snaps  *snapshot.Tree
+	)
+	commit := func(root common.Hash, layers int, balance int64, copied bool) common.Hash {
+		t.Helper()
+		state, err := NewWithSnapLayers(root, db, snaps, layers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.SetBalance(common.HexToAddress("0x01"), big.NewInt(balance))
+		if copied {
+			state = state.Copy()
+		}
+		if root, err = state.Commit(false); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	root := commit(common.Hash{}, 0, 1, false)
+	snaps, err := snapshot.New(diskdb, db.TrieDB(), 1, root, false, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Persist once to drop the finished generator, it would force every cap to disk
+	root = commit(root, 0, 2, false)
+
+	first := commit(root, 128, 3, false)
+	second := commit(first, 128, 4, false)
+	third := commit(second, 128, 5, true)
+	for i, root := range []common.Hash{first, second, third} {
+		if snaps.Snapshot(root) == nil {
+			t.Errorf("snapshot layer %d is gone", i+1)
+		}
+	}
+	// A state that keeps no layers still writes them all to disk when copied
+	fourth := commit(third, 0, 6, true)
+	if snaps.Snapshot(third) != nil || snaps.Snapshot(fourth) == nil {
+		t.Error("copy of a state with 0 layers did not flatten the snapshot")
+	}
+}

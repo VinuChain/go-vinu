@@ -290,6 +290,44 @@ func TestDiffLayerStaleOnBloomMiss(t *testing.T) {
 	}
 }
 
+// Tests that the parent of a layer can be read while Cap replaces it. Without the
+// lock this fails under the race detector.
+func TestDiffLayerParentDuringCap(t *testing.T) {
+	base := &diskLayer{
+		diskdb: rawdb.NewMemoryDatabase(),
+		root:   common.HexToHash("0x01"),
+		cache:  fastcache.New(1024 * 500),
+	}
+	snaps := &Tree{
+		layers: map[common.Hash]snapshot{
+			base.root: base,
+		},
+	}
+	accounts := map[common.Hash][]byte{
+		common.HexToHash("0xa1"): randomAccount(),
+	}
+	for i := byte(2); i <= 4; i++ {
+		if err := snaps.Update(common.BytesToHash([]byte{i}), common.BytesToHash([]byte{i - 1}), nil, accounts, nil); err != nil {
+			t.Fatalf("failed to create a diff layer: %v", err)
+		}
+	}
+	head := snaps.Snapshot(common.HexToHash("0x04")).(*diffLayer)
+	before := head.Parent()
+
+	read := make(chan snapshot)
+	go func() { read <- head.Parent() }()
+	if err := snaps.Cap(head.root, 1); err != nil {
+		t.Fatalf("failed to flatten the layers below the head: %v", err)
+	}
+	during, after := <-read, head.Parent()
+	if after == before {
+		t.Fatal("cap did not replace the parent")
+	}
+	if during != before && during != after {
+		t.Fatalf("unexpected parent during cap: %v", during)
+	}
+}
+
 // TestPostCapBasicDataAccess tests some functionality regarding capping/flattening.
 func TestPostCapBasicDataAccess(t *testing.T) {
 	// setAccount is a helper to construct a random account entry and assign it to
