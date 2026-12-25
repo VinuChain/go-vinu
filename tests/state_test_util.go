@@ -186,11 +186,11 @@ func (t *StateTest) Run(subtest StateSubtest, vmconfig vm.Config, snapshotter bo
 		}
 		return snaps, statedb, nil
 	}
-	// Older tests have no txbytes, and don't say that the transaction has to be rejected.
-	if wantErr == nil && len(post.TxBytes) != 0 {
+	// Every test names the error if the transaction has to be rejected.
+	if wantErr == nil {
 		return snaps, statedb, fmt.Errorf("transaction was rejected: %v", rejected.error)
 	}
-	if wantErr != nil && !errors.Is(rejected.error, wantErr) {
+	if !errors.Is(rejected.error, wantErr) {
 		return snaps, statedb, fmt.Errorf("wrong error: got %q, want %q (%s)", rejected.error, wantErr, post.ExpectException)
 	}
 	return snaps, statedb, nil
