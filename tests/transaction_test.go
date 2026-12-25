@@ -39,7 +39,7 @@ func TestTransaction(t *testing.T) {
 	// accept transactions at a certain point in the distant future
 	txt.skipLoad("^ttNonce/TransactionWithHighNonce256.json", "nonce above uint64")
 
-	// The same applies to values above 256 bits.
+	// Values above 256 bits are like gas prices above 256 bits, see there.
 	txt.skipLoad("^ttValue/TransactionWithHighValueOverflow.json", "value above 256 bits, which geth only rejects later, by the balance check")
 	txt.walk(t, transactionTestDir, func(t *testing.T, name string, test *TransactionTest) {
 		cfg := params.MainnetChainConfig
