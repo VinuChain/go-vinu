@@ -85,7 +85,8 @@ type StateDB struct {
 	// State objects are used by the consensus core and VM which are
 	// unable to deal with database-level errors. Any error that occurs
 	// during a database read is memoized here and will eventually be returned
-	// by StateDB.Commit.
+	// by StateDB.Commit. All state objects share this error, so a failed read of
+	// an account's storage or code is recorded here too.
 	dbErr error
 
 	// The refund counter, also used by state transitioning.
@@ -190,6 +191,7 @@ func (s *StateDB) setError(err error) {
 	}
 }
 
+// Error returns the first database error that occurred earlier.
 func (s *StateDB) Error() error {
 	return s.dbErr
 }
@@ -591,7 +593,7 @@ func (s *StateDB) getDeletedStateObject(addr common.Address) *stateObject {
 		}
 		data = new(Account)
 		if err := rlp.DecodeBytes(enc, data); err != nil {
-			log.Error("Failed to decode state object", "addr", addr, "err", err)
+			s.setError(fmt.Errorf("can't decode state object (%x): %v", addr.Bytes(), err))
 			return nil
 		}
 	}
@@ -954,12 +956,17 @@ func (s *StateDB) clearJournalAndRefund() {
 
 // Commit writes the state to the underlying in-memory trie database.
 func (s *StateDB) Commit(deleteEmptyObjects bool) (common.Hash, error) {
+	// Short circuit in case any database failure occurred earlier.
 	if s.dbErr != nil {
 		return common.Hash{}, fmt.Errorf("commit aborted due to earlier error: %v", s.dbErr)
 	}
 	// Finalize any pending changes and merge everything into the tries
 	s.IntermediateRoot(deleteEmptyObjects)
 
+	// Short circuit if any error occurred while computing the root.
+	if s.dbErr != nil {
+		return common.Hash{}, fmt.Errorf("commit aborted due to database error: %v", s.dbErr)
+	}
 	// Commit objects to the trie, measuring the elapsed time
 	codeWriter := s.db.TrieDB().DiskDB().NewBatch()
 	for addr := range s.stateObjectsDirty {
