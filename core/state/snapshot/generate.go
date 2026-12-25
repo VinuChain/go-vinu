@@ -57,8 +57,8 @@ var (
 	// the the value is too small, the efficiency of the state recovery will decrease.
 	storageCheckRange = 1024
 
-	// errMissingTrie is returned if the target trie is missing while the generation
-	// is running. In this case the generation is aborted and wait the new signal.
+	// errMissingTrie is returned if a trie root can't be opened: it is missing, or
+	// reading it failed. The generator handles it like any other failure.
 	errMissingTrie = errors.New("missing trie")
 )
 
