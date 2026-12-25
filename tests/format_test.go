@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"sort"
 	"strings"
 )
@@ -62,11 +63,12 @@ func (*StateTest) checkFormat(in json.RawMessage) error {
 	if len(post) == 0 {
 		return errors.New("post: no rule set")
 	}
-	if post["London"] != nil && env["currentBaseFee"] == nil {
-		return errors.New("env: no base fee for London")
-	}
-	// Run fails if it doesn't know the rule set.
 	for fork, in := range post {
+		// Run fails if it doesn't know the rule set.
+		config, _, err := GetChainConfig(fork)
+		if err == nil && config.IsLondon(new(big.Int)) && env["currentBaseFee"] == nil {
+			return fmt.Errorf("env: no base fee for %s", fork)
+		}
 		var results []json.RawMessage
 		if err := json.Unmarshal(in, &results); err != nil {
 			return fmt.Errorf("post: %s: %v", fork, err)
@@ -78,6 +80,9 @@ func (*StateTest) checkFormat(in json.RawMessage) error {
 			fields, err := checkFields(result, "hash indexes logs", "expectException txbytes")
 			if err != nil {
 				return fmt.Errorf("post: %s: %v", fork, err)
+			}
+			if isEmpty(fields["txbytes"]) || (fields["expectException"] != nil && fields["txbytes"] == nil) {
+				return fmt.Errorf("post: %s: no txbytes", fork)
 			}
 			if _, err := checkFields(fields["indexes"], "data gas value", ""); err != nil {
 				return fmt.Errorf("post: %s: indexes: %v", fork, err)

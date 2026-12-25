@@ -164,13 +164,13 @@ func (t *StateTest) Subtests() []StateSubtest {
 func (t *StateTest) Run(subtest StateSubtest, vmconfig vm.Config, snapshotter bool) (*snapshot.Tree, *state.StateDB, error) {
 	post := t.json.Post[subtest.Fork][subtest.Index]
 	wantErr := expectedTxErrors[post.ExpectException]
-	if wantErr == nil && post.ExpectException != "" {
-		return nil, nil, fmt.Errorf("unknown expected error %q", post.ExpectException)
-	}
 	snaps, statedb, root, err := t.RunNoVerify(subtest, vmconfig, snapshotter)
 	rejected, _ := err.(*rejectedTxError)
 	if err != nil && rejected == nil {
 		return snaps, statedb, err
+	}
+	if wantErr == nil && post.ExpectException != "" {
+		return snaps, statedb, fmt.Errorf("unknown expected error %q", post.ExpectException)
 	}
 	// N.B: We need to do this in a two-step process, because the first Commit takes care
 	// of suicides, and we need to touch the coinbase _after_ it has potentially suicided.
@@ -250,7 +250,7 @@ func (t *StateTest) RunNoVerify(subtest StateSubtest, vmconfig vm.Config, snapsh
 			return snaps, statedb, common.Hash{}, err
 		}
 		if len(post.TxBytes) != 0 {
-			if err := checkSameTx(msg, &ttx, sender, baseFee); err != nil {
+			if err := checkSameTx(msg, &ttx, sender); err != nil {
 				return snaps, statedb, common.Hash{}, err
 			}
 		}
@@ -290,11 +290,7 @@ func (t *StateTest) RunNoVerify(subtest StateSubtest, vmconfig vm.Config, snapsh
 // checkSameTx fails if the message differs from the signed transaction. Both are made from
 // the same test, so a difference is a fault in the test. Without this check, the message
 // could be rejected for another reason than the transaction.
-func checkSameTx(msg core.Message, tx *types.Transaction, sender common.Address, baseFee *big.Int) error {
-	sameFee := msg.GasPrice().Cmp(tx.GasPrice()) == 0
-	if baseFee != nil {
-		sameFee = msg.GasFeeCap().Cmp(tx.GasFeeCap()) == 0 && msg.GasTipCap().Cmp(tx.GasTipCap()) == 0
-	}
+func checkSameTx(msg core.Message, tx *types.Transaction, sender common.Address) error {
 	for _, field := range []struct {
 		name string
 		same bool
@@ -304,7 +300,7 @@ func checkSameTx(msg core.Message, tx *types.Transaction, sender common.Address,
 		{"nonce", msg.Nonce() == tx.Nonce()},
 		{"value", msg.Value().Cmp(tx.Value()) == 0},
 		{"gasLimit", msg.Gas() == tx.Gas()},
-		{"gas price", sameFee},
+		{"gas price", msg.GasFeeCap().Cmp(tx.GasFeeCap()) == 0 && msg.GasTipCap().Cmp(tx.GasTipCap()) == 0},
 		{"data", bytes.Equal(msg.Data(), tx.Data())},
 		{"accessLists", rlpHash(msg.AccessList()) == rlpHash(tx.AccessList())},
 	} {
@@ -402,27 +398,24 @@ func (tx *stTransaction) toMessage(ps stPostState, baseFee *big.Int) (core.Messa
 	if tx.AccessLists != nil && tx.AccessLists[ps.Indexes.Data] != nil {
 		accessList = *tx.AccessLists[ps.Indexes.Data]
 	}
+	// Both fees default to the gas price under all rules, as in types.Transaction.AsMessage.
+	gasPrice, feeCap, tipCap := tx.GasPrice, tx.MaxFeePerGas, tx.MaxPriorityFeePerGas
+	if feeCap == nil {
+		feeCap = gasPrice
+	}
+	if tipCap == nil {
+		tipCap = feeCap
+	}
 	// If baseFee provided, set gasPrice to effectiveGasPrice.
-	gasPrice := tx.GasPrice
-	if baseFee != nil {
-		if tx.MaxFeePerGas == nil {
-			tx.MaxFeePerGas = gasPrice
-		}
-		if tx.MaxFeePerGas == nil {
-			tx.MaxFeePerGas = new(big.Int)
-		}
-		if tx.MaxPriorityFeePerGas == nil {
-			tx.MaxPriorityFeePerGas = tx.MaxFeePerGas
-		}
-		gasPrice = math.BigMin(new(big.Int).Add(tx.MaxPriorityFeePerGas, baseFee),
-			tx.MaxFeePerGas)
+	if baseFee != nil && feeCap != nil {
+		gasPrice = math.BigMin(new(big.Int).Add(tipCap, baseFee), feeCap)
 	}
 	if gasPrice == nil {
 		return nil, fmt.Errorf("no gas price provided")
 	}
 
 	msg := types.NewMessage(from, to, tx.Nonce, value, gasLimit, gasPrice,
-		tx.MaxFeePerGas, tx.MaxPriorityFeePerGas, data, accessList, false)
+		feeCap, tipCap, data, accessList, false)
 	return msg, nil
 }
 

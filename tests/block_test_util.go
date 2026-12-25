@@ -132,10 +132,10 @@ var blockErrors = []struct{ names, errors string }{
 	{`InvalidDifficulty_TooLarge`, `invalid difficulty|unknown ancestor`},
 	{`InvalidGasLimit`, `invalid gas limit|invalid gasLimit`},
 	{`InvalidGasLimit2`, `invalid gas limit|invalid baseFee before fork`},
-	{`InvalidGasUsed`, `invalid gas used|invalid Ethereum receipt root`},
+	{`InvalidGasUsed`, `invalid gas used`},
 	{`InvalidLogBloom`, `invalid bloom`},
 	{`InvalidNumber`, `invalid block number`},
-	{`InvalidReceiptsStateRoot`, `invalid Ethereum receipt root`},
+	{`InvalidReceiptsStateRoot`, `invalid receipt root`},
 	{`InvalidStateRoot`, `invalid merkle root`},
 	{`InvalidTimestamp(OlderParent)?`, `timestamp older than parent`},
 	{`InvalidTransactionsRoot|TRANSACTION_VALUE_TOO(LARGE|SHORT)`, `transaction root hash mismatch`},
@@ -286,20 +286,19 @@ func (t *BlockTest) Run(snapshotter bool) error {
 	return t.validateImportedHeaders(chain, validBlocks)
 }
 
-// ethereumValidator checks the receipt root of a block as Ethereum computes it.
+// ethereumValidator accepts the receipt root of a block as Ethereum computes it.
 // VinuChain receipts have an extra FeeRefund field, so their own root never matches
-// the test data once a block has a transaction. Everything else, including the state
-// root, is left to the chain's own validator.
+// the test data once a block has a transaction. If the block has Ethereum's root, it is
+// replaced with VinuChain's. The chain's own validator then checks everything, in its order.
 type ethereumValidator struct {
 	core.Validator
 }
 
 func (v *ethereumValidator) ValidateState(block *types.Block, statedb *state.StateDB, receipts types.Receipts, usedGas uint64) error {
 	header := block.Header()
-	if root := types.DeriveSha(ethereumReceipts(receipts), trie.NewStackTrie(nil)); root != header.ReceiptHash {
-		return fmt.Errorf("invalid Ethereum receipt root hash (remote: %x local: %x)", header.ReceiptHash, root)
+	if root := types.DeriveSha(ethereumReceipts(receipts), trie.NewStackTrie(nil)); root == header.ReceiptHash {
+		header.ReceiptHash = types.DeriveSha(receipts, trie.NewStackTrie(nil))
 	}
-	header.ReceiptHash = types.DeriveSha(receipts, trie.NewStackTrie(nil))
 	return v.Validator.ValidateState(block.WithSeal(header), statedb, receipts, usedGas)
 }
 
