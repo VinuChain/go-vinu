@@ -5,8 +5,9 @@ name: CI
 # Rationale (see audit report 02-go-vinu.md, finding H3): this is a
 # consensus-critical EVM/state/types library with ~3.2k lines of fork tests
 # that previously never ran in CI. This workflow turns those tests into a real
-# safety net: every push and pull request runs build + vet + the fork-touched
-# test packages, plus the race detector on the most concurrency-sensitive ones.
+# safety net: every pull request and every push to elemont / audit-impl runs
+# build + vet + the fork-touched test packages, plus the race detector on the
+# most concurrency-sensitive ones.
 #
 # Scope decision: we deliberately do NOT run the full upstream `go test ./...`
 # matrix. The VinuChain node repo is the integration harness; here we gate the
@@ -26,9 +27,9 @@ permissions:
 
 # A newer push to the same pull request supersedes the older run, so cancel
 # it. Pushes to elemont / audit-impl are never cancelled: each gets its own
-# full run (the group includes the commit SHA for non-PR events).
+# full run (the group is the unique run ID for non-PR events).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # go.mod pins the toolchain; keep this in sync with it.
@@ -44,8 +45,8 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
-          # No actions/cache: the audit brief forbids it and the toolchain
-          # download dominates anyway.
+          # No actions/cache: the audit brief forbids it. Whether to lift
+          # that is tracked in VinuChain/VinuChain#30.
           cache: false
       - name: go build ./...
         run: go build ./...
@@ -114,11 +115,15 @@ jobs:
         # data race would be consensus- or DoS-relevant.
         #
         # Known-flaky under load (fork-inherited geth-era timing tests, NOT
-        # consensus issues): rpc/TestClientNotificationStorm and some core/
-        # blockchain/txpool tests occasionally fail under -race on a busy
-        # runner. They pass on isolated re-run. If one trips the job, re-run;
-        # do not treat a single -race failure in those as a real regression
-        # without reproducing it in isolation first.
+        # consensus issues): rpc/TestClientNotificationStorm occasionally
+        # fails under -race on a busy runner. It passes on isolated re-run. If
+        # it trips the job, re-run; do not treat a single -race failure in it
+        # as a real regression without reproducing it in isolation first.
+        #
+        # Also flaky, but not race- or load-related, so it can fail the unit
+        # test job too: core/state/snapshot
+        # TestDiffLayerExternalInvalidationPartialFlatten. It depends on a
+        # random bloom filter offset; see VinuChain/VinuChain#29.
         env:
           PACKAGES: ${{ matrix.shard.packages }}
         # $PACKAGES is deliberately unquoted: it holds several patterns.
