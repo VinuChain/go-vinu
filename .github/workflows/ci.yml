@@ -86,10 +86,11 @@ jobs:
     # Runs in parallel with build + vet (see the note on the test job).
     #
     # The race step used to be one `go test -race` over four patterns and was
-    # the critical path (~4 min). It is split into shards by pattern, balanced
-    # by measured time (rpc ~148s, core/state ~133s, core/types ~51s,
-    # core/vm ~16s), so the slow packages run on separate runners. The union
-    # of the shard patterns is exactly the original list:
+    # the critical path (~4 min). It is split by pattern into two shards so
+    # the two slowest packages (rpc and core/state) run on separate runners.
+    # The core patterns share one shard because they share most of their
+    # compile work. The union of the shard patterns is exactly the original
+    # list:
     #   ./core/types/... ./core/state/... ./core/vm/... ./rpc/...
     # Do not add a package to one shard without it being in that list, and
     # keep every pattern in exactly one shard.
@@ -99,10 +100,8 @@ jobs:
         shard:
           - name: rpc
             packages: ./rpc/...
-          - name: core-state
-            packages: ./core/state/...
-          - name: core-types-vm
-            packages: ./core/types/... ./core/vm/...
+          - name: core
+            packages: ./core/types/... ./core/state/... ./core/vm/...
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
