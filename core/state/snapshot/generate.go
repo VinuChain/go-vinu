@@ -62,6 +62,13 @@ var (
 	errMissingTrie = errors.New("missing trie")
 )
 
+const (
+	// generatorRetries is how often a generator tries again after a failure, and
+	// generatorRetryDelay how long it waits the first time. The wait then doubles.
+	generatorRetries    = 3
+	generatorRetryDelay = time.Second
+)
+
 // Metrics in generation
 var (
 	snapGeneratedAccountMeter     = metrics.NewRegisteredMeter("state/snapshot/generation/account/generated", nil)
@@ -292,7 +299,6 @@ func (dl *diskLayer) proveRange(stats *generatorStats, root common.Hash, prefix 
 	}
 	// Don't take a failed read for the end of the range, entries after it would stay
 	if err := iter.Error(); err != nil {
-		log.Error("Failed to iterate snapshot, generation paused", "kind", kind, "err", err)
 		return nil, err
 	}
 	// Update metrics for database iteration and merkle proving
@@ -542,6 +548,13 @@ func (dl *diskLayer) generateRange(root common.Hash, prefix []byte, kind string,
 // gathering and logging, since the method surfs the blocks as they arrive, often
 // being restarted.
 func (dl *diskLayer) generate(stats *generatorStats) {
+	dl.generateWithRetries(stats, generatorRetries, generatorRetryDelay)
+}
+
+// generateWithRetries is generate with a configurable reaction to failures. If a
+// database read or write fails, it continues from the last saved position after the
+// delay. Without any retries left, it pauses until it is aborted.
+func (dl *diskLayer) generateWithRetries(stats *generatorStats, retries int, delay time.Duration) {
 	var (
 		accMarker    []byte
 		accountRange = accountCheckRange
@@ -556,6 +569,7 @@ func (dl *diskLayer) generate(stats *generatorStats) {
 		logged    = time.Now()
 		accOrigin = common.CopyBytes(accMarker)
 		abort     chan *generatorStats
+		saved     = *stats // statistics at the last saved position
 	)
 	stats.Log("Resuming state snapshot generation", dl.root, dl.genMarker)
 
@@ -578,6 +592,7 @@ func (dl *diskLayer) generate(stats *generatorStats) {
 			dl.lock.Lock()
 			dl.genMarker = currentLocation
 			dl.lock.Unlock()
+			saved = *stats
 
 			if abort != nil {
 				stats.Log("Aborting state snapshot generation", dl.root, currentLocation)
@@ -713,7 +728,23 @@ func (dl *diskLayer) generate(stats *generatorStats) {
 		exhausted, last, err := dl.generateRange(dl.root, rawdb.SnapshotAccountPrefix, "account", accOrigin, accountRange, stats, onAccount, FullAccountRLP)
 		// The procedure it aborted, either by external signal or internal error
 		if err != nil {
-			if abort == nil { // aborted by internal error, wait the signal
+			if abort == nil { // aborted by internal error, retry or wait the signal
+				*stats = saved
+				if err != errMissingTrie {
+					if retries > 0 {
+						log.Warn("Snapshot generation failed, retrying", "root", dl.root, "retries", retries, "delay", delay, "err", err)
+						timer := time.NewTimer(delay)
+						select {
+						case abort = <-dl.genAbort:
+							timer.Stop()
+							abort <- stats
+						case <-timer.C:
+							dl.generateWithRetries(stats, retries-1, 2*delay)
+						}
+						return
+					}
+					log.Error("Snapshot generation paused, restart to resume", "root", dl.root, "err", err)
+				}
 				abort = <-dl.genAbort
 			}
 			abort <- stats

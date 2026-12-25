@@ -164,6 +164,7 @@ func (it *diffAccountIterator) Release() {}
 type diskAccountIterator struct {
 	layer *diskLayer
 	it    ethdb.Iterator
+	fail  error // failure that ended the iteration
 }
 
 // AccountIterator creates an account iterator over a disk layer.
@@ -184,6 +185,7 @@ func (it *diskAccountIterator) Next() bool {
 	// Try to advance the iterator and release it if we reached the end
 	for {
 		if !it.it.Next() {
+			it.fail = it.it.Error()
 			it.it.Release()
 			it.it = nil
 			return false
@@ -196,13 +198,10 @@ func (it *diskAccountIterator) Next() bool {
 }
 
 // Error returns any failure that occurred during iteration, which might have
-// caused a premature iteration exit (e.g. snapshot stack becoming stale).
-//
-// A diff layer is immutable after creation content wise and can always be fully
-// iterated without error, so this method always returns nil.
+// caused a premature iteration exit (e.g. a failed database read).
 func (it *diskAccountIterator) Error() error {
 	if it.it == nil {
-		return nil // Iterator is exhausted and released
+		return it.fail // Iterator is exhausted and released
 	}
 	return it.it.Error()
 }
@@ -333,6 +332,7 @@ type diskStorageIterator struct {
 	layer   *diskLayer
 	account common.Hash
 	it      ethdb.Iterator
+	fail    error // failure that ended the iteration
 }
 
 // StorageIterator creates a storage iterator over a disk layer.
@@ -357,6 +357,7 @@ func (it *diskStorageIterator) Next() bool {
 	// Try to advance the iterator and release it if we reached the end
 	for {
 		if !it.it.Next() {
+			it.fail = it.it.Error()
 			it.it.Release()
 			it.it = nil
 			return false
@@ -369,13 +370,10 @@ func (it *diskStorageIterator) Next() bool {
 }
 
 // Error returns any failure that occurred during iteration, which might have
-// caused a premature iteration exit (e.g. snapshot stack becoming stale).
-//
-// A diff layer is immutable after creation content wise and can always be fully
-// iterated without error, so this method always returns nil.
+// caused a premature iteration exit (e.g. a failed database read).
 func (it *diskStorageIterator) Error() error {
 	if it.it == nil {
-		return nil // Iterator is exhausted and released
+		return it.fail // Iterator is exhausted and released
 	}
 	return it.it.Error()
 }

@@ -130,6 +130,7 @@ func (fi *fastIterator) init() {
 		for {
 			// If the iterator is exhausted, drop it off the end
 			if !it.it.Next() {
+				fi.setError(it.it.Error())
 				it.it.Release()
 				last := len(fi.iterators) - 1
 
@@ -173,7 +174,7 @@ func (fi *fastIterator) init() {
 
 // Next steps the iterator forward one element, returning false if exhausted.
 func (fi *fastIterator) Next() bool {
-	if len(fi.iterators) == 0 {
+	if len(fi.iterators) == 0 || fi.fail != nil {
 		return false
 	}
 	if !fi.initiated {
@@ -203,8 +204,8 @@ func (fi *fastIterator) Next() bool {
 	//  - hit an error,
 	//  - or exhaust the iterator
 	for {
-		if !fi.next(0) {
-			return false // exhausted
+		if !fi.next(0) || fi.fail != nil {
+			return false // exhausted, or a layer failed
 		}
 		if fi.account {
 			fi.curAccount = fi.iterators[0].it.(AccountIterator).Account()
@@ -233,6 +234,7 @@ func (fi *fastIterator) next(idx int) bool {
 	// next one is surely not exhausted yet, otherwise it would have been removed
 	// already).
 	if it := fi.iterators[idx].it; !it.Next() {
+		fi.setError(it.Error())
 		it.Release()
 
 		fi.iterators = append(fi.iterators[:idx], fi.iterators[idx+1:]...)
@@ -293,6 +295,13 @@ func (fi *fastIterator) move(index, newpos int) {
 	elem := fi.iterators[index]
 	copy(fi.iterators[index:], fi.iterators[index+1:newpos+1])
 	fi.iterators[newpos] = elem
+}
+
+// setError remembers the first failure of a layer's iterator.
+func (fi *fastIterator) setError(err error) {
+	if fi.fail == nil {
+		fi.fail = err
+	}
 }
 
 // Error returns any failure that occurred during iteration, which might have
