@@ -49,6 +49,34 @@ func TestChainIndexerWithChildren(t *testing.T) {
 // multiple backends. The section size and required confirmation count parameters
 // are randomized.
 func testChainIndexer(t *testing.T, count int) {
+	testChainIndexerReorg(t, count, nil, 500, nil)
+}
+
+// Tests which sections are left right after a reorg, for a parent and a child with
+// fixed section sizes. The parent keeps the sections that end at or before the last
+// valid block, the child those that the parent's remaining sections fully cover.
+func TestChainIndexerReorgCascade(t *testing.T) {
+	tests := []struct {
+		sizes []uint64 // section sizes of the parent and the child
+		reorg uint64   // last block that is still valid
+		want  []uint64 // sections left in the parent and the child
+	}{
+		{[]uint64{1, 2}, 500, []uint64{501, 250}}, // parent keeps blocks 0-500
+		{[]uint64{1, 1}, 500, []uint64{501, 501}}, // same, the child keeps them all
+		{[]uint64{2, 3}, 500, []uint64{250, 166}}, // parent keeps blocks 0-499
+		{[]uint64{10, 5}, 5, []uint64{0, 0}},      // parent keeps nothing
+	}
+	for _, test := range tests {
+		t.Run(fmt.Sprintf("sizes %v reorg %d", test.sizes, test.reorg), func(t *testing.T) {
+			testChainIndexerReorg(t, 2, test.sizes, test.reorg, test.want)
+		})
+	}
+}
+
+// testChainIndexerReorg indexes a chain, reorgs it back to the given block and
+// extends it again. The section sizes and confirmation counts are random if sizes is
+// nil. If want is set, it has the sections each indexer must have after the reorg.
+func testChainIndexerReorg(t *testing.T, count int, sizes []uint64, reorg uint64, want []uint64) {
 	db := rawdb.NewMemoryDatabase()
 	defer db.Close()
 
@@ -59,6 +87,9 @@ func testChainIndexer(t *testing.T, count int) {
 			sectionSize = uint64(rand.Intn(100) + 1)
 			confirmsReq = uint64(rand.Intn(10))
 		)
+		if sizes != nil {
+			sectionSize, confirmsReq = sizes[i], 0
+		}
 		backends[i] = &testChainIndexBackend{t: t, processCh: make(chan uint64)}
 		backends[i].indexer = NewChainIndexer(db, rawdb.NewTable(db, string([]byte{byte(i)})), backends[i], sectionSize, confirmsReq, 0, fmt.Sprintf("indexer-%d", i))
 
@@ -111,10 +142,15 @@ func testChainIndexer(t *testing.T, count int) {
 		notify(i, i, false)
 	}
 	// Do a reorg
-	notify(500, 500, true)
+	notify(reorg, reorg, true)
+	for i, sections := range want {
+		if have, _, _ := backends[i].indexer.Sections(); have != sections {
+			t.Fatalf("indexer %d has %d sections after the reorg, want %d", i, have, sections)
+		}
+	}
 
 	// Create new fork
-	for i := uint64(501); i <= 1000; i++ {
+	for i := reorg + 1; i <= 1000; i++ {
 		inject(i)
 		notify(i, i, false)
 	}
@@ -208,7 +244,10 @@ func (b *testChainIndexBackend) reorg(headNum uint64) uint64 {
 	if firstChanged < b.stored {
 		b.stored = firstChanged
 	}
-	return b.stored * b.indexer.sectionSize
+	if b.stored == 0 {
+		return 0
+	}
+	return b.stored*b.indexer.sectionSize - 1
 }
 
 func (b *testChainIndexBackend) Reset(ctx context.Context, section uint64, prevHead common.Hash) error {

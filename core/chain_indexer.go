@@ -263,7 +263,9 @@ func (c *ChainIndexer) newHead(head uint64, reorg bool) {
 			c.setValidSections(stored)
 		}
 		// Update the new head number to the finalized section end and notify children
-		head = known * c.sectionSize
+		if head = known * c.sectionSize; head > 0 {
+			head-- // last block of the last remaining section
+		}
 
 		if head < c.cascadedHead {
 			c.cascadedHead = head
