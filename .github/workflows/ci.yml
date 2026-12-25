@@ -25,12 +25,9 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same pull request supersedes the older run, so cancel
-# it. Pushes to elemont / audit-impl are never cancelled: each gets its own
-# full run (the group is the unique run ID for non-PR events).
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+# Each job has its own concurrency group. A newer push to a pull request
+# cancels the older run's copy of that job and starts at once. Pushes to
+# elemont / audit-impl are never cancelled: their group is the unique run ID.
 
 # go.mod pins the toolchain; keep this in sync with it.
 env:
@@ -40,6 +37,9 @@ jobs:
   build:
     name: build + vet
     runs-on: ubuntu-latest
+    concurrency:
+      group: ci-build-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -56,6 +56,9 @@ jobs:
   test:
     name: unit tests (fork packages)
     runs-on: ubuntu-latest
+    concurrency:
+      group: ci-test-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     # No `needs: build`: this job compiles everything it tests by itself and
     # uses nothing the build job produces, so it runs in parallel with it. The
     # workflow still fails if any job fails.
@@ -82,30 +85,16 @@ jobs:
         run: go test ./eth/protocols/snap -run 'TestDecodeResponseListLimits|TestDecodeTrieNodePathsLimits'
 
   race:
-    name: race (${{ matrix.shard.name }})
+    name: race detector (concurrency-sensitive packages)
     runs-on: ubuntu-latest
+    concurrency:
+      group: ci-race-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     # Runs in parallel with build + vet (see the note on the test job).
     #
-    # The race step used to be one `go test -race` over four patterns and was
-    # the critical path (~4 min). It is split by pattern into two shards.
-    #
-    # Keep rpc and core/state together. rpc/TestClientNotificationStorm
-    # depends on what else the runner is doing. With rpc alone it failed most
-    # of the time on AMD EPYC 7763 runners, and next to core/types + core/vm it
-    # failed on other CPUs. Measured in VinuChain/VinuChain#35.
-    #
-    # The union of the shard patterns is exactly the original list:
-    #   ./core/types/... ./core/state/... ./core/vm/... ./rpc/...
-    # Do not add a package to one shard without it being in that list, and
-    # keep every pattern in exactly one shard.
-    strategy:
-      fail-fast: false
-      matrix:
-        shard:
-          - name: rpc + core/state
-            packages: ./rpc/... ./core/state/...
-          - name: core/types + core/vm
-            packages: ./core/types/... ./core/vm/...
+    # Do not move rpc to a job of its own to save time. It makes
+    # TestClientNotificationStorm fail most of the time on AMD EPYC 7763
+    # runners; see VinuChain/VinuChain#35.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -127,24 +116,9 @@ jobs:
         #     random bloom filter offset, see VinuChain/VinuChain#29
         #   - core/TestChainIndexerWithChildren (unit test job only): cause
         #     unknown, see VinuChain/VinuChain#36
-        env:
-          PACKAGES: ${{ matrix.shard.packages }}
-        # $PACKAGES is deliberately unquoted: it holds several patterns.
-        run: go test -race $PACKAGES
-
-  race-result:
-    # Keeps the original single check name reporting, and is green only if
-    # every race shard passed. always() makes a cancelled or skipped race
-    # report a failure instead of a skipped check. The cost: a superseded run
-    # still needs a runner for this job, which can delay the newer run a little.
-    name: race detector (concurrency-sensitive packages)
-    runs-on: ubuntu-latest
-    needs: race
-    if: always()
-    steps:
-      - name: all race shards passed
-        env:
-          RESULT: ${{ needs.race.result }}
         run: |
-          echo "race shards result: $RESULT"
-          test "$RESULT" = success
+          go test -race \
+            ./core/types/... \
+            ./core/state/... \
+            ./core/vm/... \
+            ./rpc/...
