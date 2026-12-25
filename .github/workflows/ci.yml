@@ -114,3 +114,5 @@ jobs:
             ./core/state/... \
             ./core/vm/... \
             ./rpc/...
+      - name: go test -race (snap sync status — targeted)
+        run: go test -race ./eth/protocols/snap -run 'TestLoadSyncStatusDuringDelivery'

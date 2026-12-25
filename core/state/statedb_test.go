@@ -1073,20 +1073,116 @@ func TestCopyKeepsSnapshotLayers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Persist once to drop the finished generator, it would force every cap to disk
-	root = commit(root, 0, 2, false)
-
-	first := commit(root, 128, 3, false)
-	second := commit(first, 128, 4, false)
-	third := commit(second, 128, 5, true)
+	first := commit(root, 128, 2, false)
+	second := commit(first, 128, 3, false)
+	third := commit(second, 128, 4, true)
 	for i, root := range []common.Hash{first, second, third} {
 		if snaps.Snapshot(root) == nil {
 			t.Errorf("snapshot layer %d is gone", i+1)
 		}
 	}
 	// A state that keeps no layers still writes them all to disk when copied
-	fourth := commit(third, 0, 6, true)
+	fourth := commit(third, 0, 5, true)
 	if snaps.Snapshot(third) != nil || snaps.Snapshot(fourth) == nil {
 		t.Error("copy of a state with 0 layers did not flatten the snapshot")
+	}
+}
+
+// Tests that a prefetcher started on a copied state loads the state's own trie.
+func TestCopyPrefetcherRoot(t *testing.T) {
+	diskdb := rawdb.NewMemoryDatabase()
+	db := NewDatabase(diskdb)
+	state, _ := New(common.Hash{}, db, nil)
+	for i := byte(1); i <= 10; i++ {
+		state.SetBalance(common.BytesToAddress([]byte{i}), big.NewInt(1))
+	}
+	root, err := state.Commit(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snaps, err := snapshot.New(diskdb, db.TrieDB(), 1, root, false, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state, err = New(root, db, snaps); err != nil {
+		t.Fatal(err)
+	}
+	cpy := state.Copy()
+	cpy.StartPrefetcher("")
+	defer cpy.StopPrefetcher()
+	for _, s := range []*StateDB{state, cpy} {
+		s.SetBalance(common.BytesToAddress([]byte{1}), big.NewInt(2))
+		s.Finalise(false) // schedules the prefetching
+	}
+	if have, want := cpy.IntermediateRoot(false), state.IntermediateRoot(false); have != want {
+		t.Errorf("root of the copy: have %x, want %x", have, want)
+	}
+}
+
+// Tests that a copy of a state with a failed read refuses to commit, just like the
+// original.
+func TestCopyKeepsReadErrors(t *testing.T) {
+	var (
+		addr = common.HexToAddress("0x01")
+		slot = common.HexToHash("0x01")
+	)
+	tests := []struct {
+		name string
+		drop func(root, storageRoot, key common.Hash) bool // database entries to lose
+	}{
+		{"account", func(root, storageRoot, key common.Hash) bool { return key != root }},
+		{"storage", func(root, storageRoot, key common.Hash) bool { return key == storageRoot }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			diskdb := rawdb.NewMemoryDatabase()
+			db := NewDatabase(diskdb)
+			state, _ := New(common.Hash{}, db, nil)
+			for i := byte(1); i <= 10; i++ {
+				state.SetBalance(common.BytesToAddress([]byte{i}), big.NewInt(1))
+			}
+			state.SetState(addr, slot, common.HexToHash("0x02"))
+			root, err := state.Commit(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			storageRoot := state.getStateObject(addr).data.Root
+			if err := db.TrieDB().Commit(root, false, nil); err != nil {
+				t.Fatal(err)
+			}
+			it := diskdb.NewIterator(nil, nil)
+			defer it.Release()
+			for it.Next() {
+				if key := it.Key(); len(key) == common.HashLength && test.drop(root, storageRoot, common.BytesToHash(key)) {
+					diskdb.Delete(common.CopyBytes(key))
+				}
+			}
+			// Reopen without the cached nodes, the read of the lost one fails
+			if state, err = New(root, NewDatabase(diskdb), nil); err != nil {
+				t.Fatal(err)
+			}
+			state.SetState(addr, slot, common.HexToHash("0x03"))
+			cpy := state.Copy()
+			if _, err := state.Commit(false); err == nil {
+				t.Fatal("original committed after a failed read")
+			}
+			if _, err := cpy.Commit(false); err == nil {
+				t.Error("copy committed after a failed read")
+			}
+		})
+	}
+}
+
+// Tests that logs added to a copied state belong to the current transaction.
+func TestCopyKeepsTransaction(t *testing.T) {
+	state, _ := New(common.Hash{}, NewDatabase(rawdb.NewMemoryDatabase()), nil)
+	hash := common.HexToHash("0x01")
+	state.Prepare(hash, 7)
+
+	cpy := state.Copy()
+	cpy.AddLog(&types.Log{})
+	logs := cpy.GetLogs(hash, common.Hash{})
+	if len(logs) != 1 || logs[0].TxHash != hash || logs[0].TxIndex != 7 {
+		t.Errorf("log of the copy does not belong to transaction %x at index 7: %v", hash, logs)
 	}
 }

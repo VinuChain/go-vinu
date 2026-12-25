@@ -123,7 +123,8 @@ type snapshot interface {
 	// reached.
 	//
 	// Note, the method is an internal helper to avoid type switching between the
-	// disk and diff layers. There is no locking involved.
+	// disk and diff layers. Diff layers take their read lock, so the caller must
+	// not hold that layer's write lock.
 	Parent() snapshot
 
 	// Update creates a new layer on top of the existing snapshot diff tree with
