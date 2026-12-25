@@ -23,7 +23,7 @@ all:
 	go build ./...
 
 # test runs the full module test suite. Some upstream-inherited packages may be
-# slow or flaky; for the fork-critical, CI-gated subset use `make test-fork`.
+# slow or flaky; for the fork/consensus packages use `make test-fork`.
 test:
 	go test ./...
 

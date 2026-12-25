@@ -10,7 +10,7 @@ name: CI
 # most concurrency-sensitive ones.
 #
 # Scope decision: we deliberately do NOT run the full upstream `go test ./...`
-# matrix. The VinuChain node repo is the integration harness; here we gate the
+# matrix. The VinuChain node repo is the integration harness; here we test the
 # packages that carry the fork delta and are known-green on Go 1.25.x. The list
 # in `test` / `race` below is the documented allow-list. If an upstream-inherited
 # package is added later and is found to be broken, scope it out here with a
@@ -98,10 +98,6 @@ jobs:
       group: ci-race-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     # Runs in parallel with build + vet (see the note on the test job).
-    #
-    # Do not move rpc to a job of its own to save time while
-    # VinuChain/VinuChain#35 is open. It makes TestClientNotificationStorm fail
-    # most of the time on AMD EPYC 7763 runners.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -117,8 +113,6 @@ jobs:
         # failure shows exactly the message below, and add a link to the failed
         # run to the issue first. Any other message from these tests, or any
         # data race report, is a real regression.
-        #   - rpc/TestClientNotificationStorm: "didn't get expected error".
-        #     Depends on the runner's CPU and load. VinuChain/VinuChain#35
         #   - core/TestChainIndexerWithChildren: "Canonical section count
         #     mismatch", one section fewer than wanted. Unit test job only: the
         #     race job does not run this package. A real bug in the library; its
