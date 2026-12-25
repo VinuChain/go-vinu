@@ -53,6 +53,19 @@ jobs:
           cache: false
       - name: go build ./...
         run: go build ./...
+      # Without cgo, other files are compiled, such as crypto/signature_nocgo.go.
+      # eth/tracers and the programs that import it can't be built this way, because
+      # go-duktape needs cgo.
+      - name: go build and crypto tests without cgo
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -o pipefail
+          packages=$(go list -f '{{.ImportPath}} {{join .Deps " "}}' ./... | grep -v /go-duktape | cut -d' ' -f1)
+          test -n "$packages"
+          echo "$(wc -l <<< "$packages") of $(go list ./... | wc -l) packages"
+          go build $packages
+          go test ./crypto/...
       - name: go vet (fork-touched packages)
         run: go vet ./core/... ./rpc/... ./internal/ethapi/... ./crypto/... ./eth/protocols/snap
 

@@ -19,6 +19,7 @@ package crypto
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"math/big"
 	"reflect"
 	"testing"
 
@@ -41,6 +42,79 @@ func TestEcrecover(t *testing.T) {
 	}
 	if !bytes.Equal(pubkey, testpubkey) {
 		t.Errorf("pubkey mismatch: want: %x have: %x", testpubkey, pubkey)
+	}
+}
+
+// TestEcrecoverInvalidRecoveryID checks that recovery ids above 3 are rejected.
+// The pure-Go backend must not accept the compressed-key codes 4-7 of the
+// underlying compact signature format.
+func TestEcrecoverInvalidRecoveryID(t *testing.T) {
+	sig := common.CopyBytes(testsig)
+	for v := 4; v < 256; v++ {
+		sig[RecoveryIDOffset] = byte(v)
+		if _, err := Ecrecover(testmsg, sig); err == nil {
+			t.Errorf("Ecrecover: no error for recovery id %d", v)
+		}
+		if _, err := SigToPub(testmsg, sig); err == nil {
+			t.Errorf("SigToPub: no error for recovery id %d", v)
+		}
+	}
+}
+
+// TestSignature checks a signature that both builds have to create byte by byte.
+func TestSignature(t *testing.T) {
+	key, err := HexToECDSA("289c2857d4598e37fb9647507e47a309d6133539bf21a8b9cb6df88fd5232032")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := hexutil.MustDecode("0x9defa1c2b4651bb84078f886927d9437601f2fa7cab434321fee78463415b22501edb8bedea423ceefab7537ca516f25e9a1f24e34adc42ee9377a5d78e8534600")
+	sig, err := Sign(testmsg, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(sig, want) {
+		t.Errorf("wrong signature: got %x, want %x", sig, want)
+	}
+}
+
+// TestHashLength checks that only hashes of 32 bytes are accepted.
+func TestHashLength(t *testing.T) {
+	key, err := GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, hash := range [][]byte{nil, testmsg[:31], append(common.CopyBytes(testmsg), 0)} {
+		if _, err := Ecrecover(hash, testsig); err == nil {
+			t.Errorf("Ecrecover: no error for a hash of %d bytes", len(hash))
+		}
+		if _, err := SigToPub(hash, testsig); err == nil {
+			t.Errorf("SigToPub: no error for a hash of %d bytes", len(hash))
+		}
+		if _, err := Sign(hash, key); err == nil {
+			t.Errorf("Sign: no error for a hash of %d bytes", len(hash))
+		}
+		if VerifySignature(testpubkey, hash, testsig[:64]) {
+			t.Errorf("VerifySignature: valid for a hash of %d bytes", len(hash))
+		}
+	}
+}
+
+// TestCurveCoordinates checks that a point with coordinates outside of [0, P) is rejected,
+// even if it is the same point modulo P.
+func TestCurveCoordinates(t *testing.T) {
+	curve := S256()
+	x, y, p := curve.Params().Gx, curve.Params().Gy, curve.Params().P
+	if !curve.IsOnCurve(x, y) {
+		t.Fatal("generator is not on the curve")
+	}
+	add, neg := func(a *big.Int) *big.Int { return new(big.Int).Add(a, p) }, func(a *big.Int) *big.Int { return new(big.Int).Neg(a) }
+	for _, point := range [][2]*big.Int{{add(x), y}, {x, add(y)}, {neg(x), y}, {x, neg(y)}, {nil, y}, {x, nil}} {
+		if curve.IsOnCurve(point[0], point[1]) {
+			t.Errorf("point %v is on the curve", point)
+		}
+		if x, y := curve.ScalarMult(point[0], point[1], []byte{1}); x != nil || y != nil {
+			t.Errorf("ScalarMult accepted the point %v", point)
+		}
 	}
 }
 
