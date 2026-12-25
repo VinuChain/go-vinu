@@ -239,3 +239,89 @@ func TestConcurrentCallsDuringShutdown_AllGetErrorResponses(t *testing.T) {
 		}
 	}
 }
+
+// ctxService remembers the contexts its method was called with.
+type ctxService struct {
+	mu   sync.Mutex
+	ctxs []context.Context
+}
+
+func (s *ctxService) Save(ctx context.Context) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ctxs = append(s.ctxs, ctx)
+}
+
+func (s *ctxService) saved() []context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]context.Context(nil), s.ctxs...)
+}
+
+// ctxCheckWriter runs a check whenever a response is about to be written.
+type ctxCheckWriter struct {
+	*captureWriter
+	onWrite func()
+}
+
+func (w *ctxCheckWriter) writeJSON(ctx context.Context, v interface{}) error {
+	w.onWrite()
+	return w.captureWriter.writeJSON(ctx, v)
+}
+
+// Tests that the context of a method ends after its response was written, not
+// before. A method may wait for that to call the client back, and the client must
+// not receive such a call ahead of the response.
+func TestMethodContextOutlivesResponse(t *testing.T) {
+	call := func(id string) *jsonrpcMessage {
+		return &jsonrpcMessage{Version: vsn, ID: json.RawMessage(id), Method: "ctx_save"}
+	}
+	tests := []struct {
+		name  string
+		calls int
+		run   func(h *handler)
+	}{
+		{"single", 1, func(h *handler) { h.handleMsg(call("1")) }},
+		{"batch", 2, func(h *handler) { h.handleBatch([]*jsonrpcMessage{call("1"), call("2")}) }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var (
+				reg    serviceRegistry
+				svc    = new(ctxService)
+				writes int
+			)
+			if err := reg.registerName("ctx", svc); err != nil {
+				t.Fatal(err)
+			}
+			conn := &ctxCheckWriter{captureWriter: newCaptureWriter()}
+			conn.onWrite = func() {
+				writes++
+				ctxs := svc.saved()
+				if len(ctxs) != test.calls {
+					t.Errorf("%d methods ran before the response, want %d", len(ctxs), test.calls)
+				}
+				for i, ctx := range ctxs {
+					if err := ctx.Err(); err != nil {
+						t.Errorf("context of call %d ended before the response: %v", i, err)
+					}
+					if _, ok := ctx.Deadline(); !ok {
+						t.Errorf("context of call %d has no execution time limit", i)
+					}
+				}
+			}
+			h := newHandler(context.Background(), conn, randomIDGenerator(), &reg)
+			test.run(h)
+			h.callWG.Wait()
+
+			if writes != 1 {
+				t.Errorf("%d responses written, want 1", writes)
+			}
+			for i, ctx := range svc.saved() {
+				if ctx.Err() == nil {
+					t.Errorf("context of call %d not released after the response", i)
+				}
+			}
+		})
+	}
+}
