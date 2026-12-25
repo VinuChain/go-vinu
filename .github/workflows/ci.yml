@@ -119,10 +119,6 @@ jobs:
         # data race report, is a real regression.
         #   - rpc/TestClientNotificationStorm: "didn't get expected error".
         #     Depends on the runner's CPU and load. VinuChain/VinuChain#35
-        #   - core/state/snapshot
-        #     TestDiffLayerExternalInvalidationPartialFlatten: "stale reference
-        #     returned account" or "... storage slot", with err <nil>. A real
-        #     bug in the library; its fix is tracked in VinuChain/VinuChain#29
         #   - rpc/TestServer/revcall2: "wrong line from server", twice, with
         #     the response and the callback swapped. A real bug in the library;
         #     its fix is tracked in VinuChain/VinuChain#37

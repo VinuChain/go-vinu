@@ -236,6 +236,60 @@ func TestDiffLayerExternalInvalidationPartialFlatten(t *testing.T) {
 	}
 }
 
+// Tests that a stale diff layer also refuses reads that miss its bloom filter. The
+// keys differ from the modified account in every byte, so they miss the filter
+// whatever part of the hash the randomized bloom offsets pick.
+func TestDiffLayerStaleOnBloomMiss(t *testing.T) {
+	base := &diskLayer{
+		diskdb: rawdb.NewMemoryDatabase(),
+		root:   common.HexToHash("0x01"),
+		cache:  fastcache.New(1024 * 500),
+	}
+	snaps := &Tree{
+		layers: map[common.Hash]snapshot{
+			base.root: base,
+		},
+	}
+	accounts := map[common.Hash][]byte{
+		common.HexToHash("0xa1"): randomAccount(),
+	}
+	for i := byte(2); i <= 4; i++ {
+		if err := snaps.Update(common.BytesToHash([]byte{i}), common.BytesToHash([]byte{i - 1}), nil, accounts, nil); err != nil {
+			t.Fatalf("failed to create a diff layer: %v", err)
+		}
+	}
+	ref := snaps.Snapshot(common.HexToHash("0x02")).(*diffLayer)
+
+	var account, slot common.Hash
+	for i := range account {
+		account[i], slot[i] = 0x77, 0x11
+	}
+	if ref.diffed.Contains(accountBloomHasher(account)) || ref.diffed.Contains(destructBloomHasher(account)) ||
+		ref.diffed.Contains(storageBloomHasher{account, slot}) {
+		t.Fatal("test keys must miss the bloom filter")
+	}
+	// The layer is live, reads fall through to the empty disk layer
+	if _, err := ref.AccountRLP(account); err != nil {
+		t.Fatalf("live reference failed to read account: %v", err)
+	}
+	if _, err := ref.Storage(account, slot); err != nil {
+		t.Fatalf("live reference failed to read storage: %v", err)
+	}
+	// Flatten the next layer into it. The disk layer below remains valid.
+	if err := snaps.Cap(common.HexToHash("0x04"), 1); err != nil {
+		t.Fatalf("failed to flatten diff layer into accumulator: %v", err)
+	}
+	if !ref.Stale() || base.Stale() {
+		t.Fatalf("unexpected staleness: diff layer %v, disk layer %v", ref.Stale(), base.Stale())
+	}
+	if data, err := ref.AccountRLP(account); err != ErrSnapshotStale {
+		t.Errorf("stale reference returned account: %#x (err: %v)", data, err)
+	}
+	if data, err := ref.Storage(account, slot); err != ErrSnapshotStale {
+		t.Errorf("stale reference returned storage slot: %#x (err: %v)", data, err)
+	}
+}
+
 // TestPostCapBasicDataAccess tests some functionality regarding capping/flattening.
 func TestPostCapBasicDataAccess(t *testing.T) {
 	// setAccount is a helper to construct a random account entry and assign it to
