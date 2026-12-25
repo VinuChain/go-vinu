@@ -339,10 +339,14 @@ func (s *StateDB) GetProofByHash(addrHash common.Hash) ([][]byte, error) {
 	return proof, err
 }
 
-// GetStorageProof returns the Merkle proof for given storage slot.
+// GetStorageProof returns the Merkle proof for given storage slot. It fails if any
+// database read of this state has failed.
 func (s *StateDB) GetStorageProof(a common.Address, key common.Hash) ([][]byte, error) {
 	var proof proofList
 	trie := s.StorageTrie(a)
+	if s.dbErr != nil {
+		return nil, s.dbErr
+	}
 	if trie == nil {
 		return proof, errors.New("storage trie for requested address does not exist")
 	}
@@ -365,7 +369,8 @@ func (s *StateDB) Database() Database {
 }
 
 // StorageTrie returns the storage trie of an account.
-// The return value is a copy and is nil for non-existent accounts.
+// The return value is a copy and is nil for non-existent accounts. If the trie can't
+// be read, an empty one is returned and Error reports the failure.
 func (s *StateDB) StorageTrie(addr common.Address) Trie {
 	stateObject := s.getStateObject(addr)
 	if stateObject == nil {
@@ -593,6 +598,7 @@ func (s *StateDB) getDeletedStateObject(addr common.Address) *stateObject {
 		}
 		data = new(Account)
 		if err := rlp.DecodeBytes(enc, data); err != nil {
+			log.Error("Failed to decode state object", "addr", addr, "err", err)
 			s.setError(fmt.Errorf("can't decode state object (%x): %v", addr.Bytes(), err))
 			return nil
 		}
@@ -659,12 +665,18 @@ func (s *StateDB) CreateAccount(addr common.Address) {
 	}
 }
 
+// ForEachStorage calls cb for each storage slot of the account until it returns
+// false. It fails if any database read of this state has failed.
 func (db *StateDB) ForEachStorage(addr common.Address, cb func(key, value common.Hash) bool) error {
 	so := db.getStateObject(addr)
 	if so == nil {
-		return nil
+		return db.dbErr
 	}
-	it := trie.NewIterator(so.getTrie(db.db).NodeIterator(nil))
+	tr := so.getTrie(db.db)
+	if db.dbErr != nil {
+		return db.dbErr
+	}
+	it := trie.NewIterator(tr.NodeIterator(nil))
 
 	for it.Next() {
 		key := common.BytesToHash(db.trie.GetKey(it.Key))
@@ -685,7 +697,8 @@ func (db *StateDB) ForEachStorage(addr common.Address, cb func(key, value common
 			}
 		}
 	}
-	return nil
+	db.setError(it.Err)
+	return it.Err
 }
 
 // Copy creates a deep, independent copy of the state.

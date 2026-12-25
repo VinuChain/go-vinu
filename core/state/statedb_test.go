@@ -34,6 +34,8 @@ import (
 	"github.com/ethereum/go-ethereum/core/state/snapshot"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/ethdb"
+	"github.com/ethereum/go-ethereum/rlp"
 )
 
 // Tests that updating a state trie does not leak any database writes prior to
@@ -1043,6 +1045,18 @@ func TestStaleSnapshotReadsMatchTrie(t *testing.T) {
 	if err := state.Error(); err != nil {
 		t.Errorf("state error: %v", err)
 	}
+	// A commit on top of the stale layer succeeds and gives the same root
+	roots := make([]common.Hash, 2)
+	for i, s := range []*StateDB{state, want} {
+		s.SetBalance(addrs[1], big.NewInt(6000))
+		s.SetState(addrs[2], slot, common.Hash{})
+		if roots[i], err = s.Commit(false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if roots[0] != roots[1] {
+		t.Errorf("root %x, want %x", roots[0], roots[1])
+	}
 }
 
 // Tests that committing a copied state keeps as many snapshot layers in memory as
@@ -1196,6 +1210,7 @@ func TestCommitFailedReads(t *testing.T) {
 		broken   = common.HexToAddress("0x03") // has an invalid entry
 		absent   = common.HexToAddress("0xff")
 		slot     = common.HexToHash("0x01")
+		badSlot  = common.HexToHash("0x02") // has an invalid entry
 		code     = []byte{1, 2, 3}
 	)
 	type entries struct{ root, storageRoot common.Hash }
@@ -1204,41 +1219,54 @@ func TestCommitFailedReads(t *testing.T) {
 		isStorage = func(e entries, key []byte) bool { return bytes.Equal(key, e.storageRoot[:]) }
 		isAccount = func(e entries, key []byte) bool { return len(key) == 32 && !bytes.Equal(key, e.root[:]) }
 	)
+	const (
+		noSnap    = iota
+		fullSnap  // read through a finished snapshot
+		startSnap // read through a snapshot that is still being generated
+	)
+	healthy := func(s *StateDB) {
+		s.GetBalance(absent)
+		s.GetState(absent, slot)
+		s.GetCode(absent)
+		s.GetState(contract, slot)
+		s.GetState(contract, common.HexToHash("0xff"))
+		s.GetCode(contract)
+		s.GetCodeSize(contract)
+		s.GetState(other, slot)
+		s.GetCode(other)
+		s.GetCodeSize(other)
+	}
 	tests := []struct {
 		name string
-		snap bool                             // read through a snapshot
+		snap int
 		drop func(e entries, key []byte) bool // database entries to lose
 		run  func(state *StateDB)
-		fail bool
+		fail string // text in the error, empty if the commit succeeds
 	}{
-		{"storage", false, isStorage, func(s *StateDB) { s.GetState(contract, slot) }, true},
-		{"committed storage", false, isStorage, func(s *StateDB) { s.GetCommittedState(contract, slot) }, true},
-		{"code", false, isCode, func(s *StateDB) { s.GetCode(contract) }, true},
-		{"code size", false, isCode, func(s *StateDB) { s.GetCodeSize(contract) }, true},
-		{"code of a changed account", false, isCode, func(s *StateDB) {
+		{"storage", noSnap, isStorage, func(s *StateDB) { s.GetState(contract, slot) }, "can't create storage trie"},
+		{"committed storage", noSnap, isStorage, func(s *StateDB) { s.GetCommittedState(contract, slot) }, "can't create storage trie"},
+		{"invalid slot", noSnap, nil, func(s *StateDB) { s.GetState(contract, badSlot) }, "rlp: "},
+		{"code", noSnap, isCode, func(s *StateDB) { s.GetCode(contract) }, "can't load code hash"},
+		{"code size", noSnap, isCode, func(s *StateDB) { s.GetCodeSize(contract) }, "can't load code size"},
+		{"code of a changed account", noSnap, isCode, func(s *StateDB) {
 			s.SetNonce(contract, 5)
 			s.GetCode(contract)
-		}, true},
-		{"account", false, isAccount, func(s *StateDB) { s.GetBalance(contract) }, true},
-		{"invalid account", false, nil, func(s *StateDB) { s.GetBalance(broken) }, true},
-		{"account trie while hashing", true, isAccount, func(s *StateDB) { s.SetNonce(contract, 5) }, true},
-		{"storage trie while hashing", true, isStorage, func(s *StateDB) { s.SetState(contract, slot, common.Hash{}) }, true},
-
-		{"nothing lost", false, nil, func(s *StateDB) {
+		}, "can't load code hash"},
+		{"storage in a reverted call", noSnap, isStorage, func(s *StateDB) {
+			id := s.Snapshot()
+			s.SetNonce(contract, 5)
 			s.GetState(contract, slot)
-			s.GetCode(contract)
-			s.GetCodeSize(contract)
-		}, false},
-		{"entries that don't exist", false, nil, func(s *StateDB) {
-			s.GetBalance(absent)
-			s.GetState(absent, slot)
-			s.GetCode(absent)
-			s.GetState(contract, common.HexToHash("0xff"))
-			s.GetState(other, slot)
-			s.GetCode(other)
-			s.GetCodeSize(other)
-		}, false},
-		{"new contract", false, nil, func(s *StateDB) {
+			s.RevertToSnapshot(id)
+		}, "can't create storage trie"},
+		{"account", noSnap, isAccount, func(s *StateDB) { s.GetBalance(contract) }, fmt.Sprintf("getDeleteStateObject (%x)", contract)},
+		{"invalid account", noSnap, nil, func(s *StateDB) { s.GetBalance(broken) }, fmt.Sprintf("can't decode state object (%x)", broken)},
+		{"account trie while hashing", fullSnap, isAccount, func(s *StateDB) { s.SetNonce(contract, 5) }, fmt.Sprintf("updateStateObject (%x)", contract)},
+		{"storage trie while hashing", fullSnap, isStorage, func(s *StateDB) { s.SetState(contract, slot, common.Hash{}) }, "can't create storage trie"},
+
+		{"healthy", noSnap, nil, healthy, ""},
+		{"healthy with a snapshot", fullSnap, nil, healthy, ""},
+		{"healthy with an unfinished snapshot", startSnap, nil, healthy, ""},
+		{"new contract", noSnap, nil, func(s *StateDB) {
 			s.CreateAccount(absent)
 			s.GetState(absent, slot)
 			s.SetCode(absent, code[:2])
@@ -1246,8 +1274,8 @@ func TestCommitFailedReads(t *testing.T) {
 			s.Finalise(true)
 			s.GetCode(absent)
 			s.GetCodeSize(absent)
-		}, false},
-		{"lost entries that are not read", false, isCode, func(s *StateDB) { s.GetBalance(contract) }, false},
+		}, ""},
+		{"lost entries that are not read", noSnap, isCode, func(s *StateDB) { s.GetBalance(contract) }, ""},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -1257,8 +1285,13 @@ func TestCommitFailedReads(t *testing.T) {
 			state.SetCode(contract, code)
 			state.SetState(contract, slot, slot)
 			state.SetBalance(other, big.NewInt(1))
-			if test.name == "invalid account" {
+			switch test.name {
+			case "invalid account":
 				if err := state.trie.TryUpdate(broken[:], []byte{1}); err != nil {
+					t.Fatal(err)
+				}
+			case "invalid slot":
+				if err := state.getStateObject(contract).getTrie(db).TryUpdate(badSlot[:], []byte{0x85, 1}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -1271,9 +1304,21 @@ func TestCommitFailedReads(t *testing.T) {
 				t.Fatal(err)
 			}
 			var snaps *snapshot.Tree
-			if test.snap {
-				if snaps, err = snapshot.New(diskdb, db.TrieDB(), 1, root, false, true, false); err != nil {
-					t.Fatal(err)
+			switch test.snap {
+			case fullSnap:
+				snaps, err = snapshot.New(diskdb, db.TrieDB(), 1, root, false, true, false)
+			case startSnap:
+				// Hold the generator at its first look at the database
+				held := &heldIteratorDB{KeyValueStore: diskdb, release: make(chan struct{})}
+				defer close(held.release)
+				snaps, err = snapshot.New(held, db.TrieDB(), 1, root, true, true, false)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.snap == startSnap {
+				if _, err := snaps.Snapshot(root).Account(crypto.Keccak256Hash(contract[:])); err != snapshot.ErrNotCoveredYet {
+					t.Fatalf("snapshot is not being generated: %v", err)
 				}
 			}
 			dropped := 0
@@ -1293,10 +1338,95 @@ func TestCommitFailedReads(t *testing.T) {
 				t.Fatal(err)
 			}
 			test.run(state)
-			state.SetBalance(other, big.NewInt(2)) // the block changes something else
-			if _, err := state.Commit(false); (err != nil) != test.fail {
-				t.Errorf("commit error: %v, want failure: %v", err, test.fail)
+			if len(state.journal.dirties) == 0 && len(state.stateObjectsPending) == 0 {
+				state.SetBalance(other, big.NewInt(2)) // the block changes something else
+			}
+			root, err = state.Commit(false)
+			if test.fail == "" {
+				if err != nil {
+					t.Errorf("commit failed: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), test.fail) {
+				t.Errorf("commit error: have %v, want %q", err, test.fail)
+			}
+			if root != (common.Hash{}) {
+				t.Errorf("failed commit returned root %x", root)
 			}
 		})
+	}
+}
+
+// heldIteratorDB blocks new iterators until it is released.
+type heldIteratorDB struct {
+	ethdb.KeyValueStore
+	release chan struct{}
+}
+
+func (db *heldIteratorDB) NewIterator(prefix, start []byte) ethdb.Iterator {
+	<-db.release
+	return db.KeyValueStore.NewIterator(prefix, start)
+}
+
+// Tests that the storage of an account that can't be read is reported as an error
+// instead of as empty.
+func TestStorageOfFailedReads(t *testing.T) {
+	var (
+		contract = common.HexToAddress("0x01")
+		diskdb   = rawdb.NewMemoryDatabase()
+		db       = NewDatabase(diskdb)
+	)
+	state, _ := New(common.Hash{}, db, nil)
+	for i := byte(1); i <= 100; i++ {
+		state.SetState(contract, common.BytesToHash([]byte{i}), common.HexToHash("0x01"))
+	}
+	root, err := state.Commit(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storageRoot := state.getStateObject(contract).data.Root
+	if err := db.TrieDB().Commit(root, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	read := func() (slots int, proofErr, eachErr, stateErr error) {
+		open := func() *StateDB {
+			state, err := New(root, NewDatabase(diskdb), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return state
+		}
+		_, proofErr = open().GetStorageProof(contract, common.HexToHash("0x01"))
+		state := open()
+		eachErr = state.ForEachStorage(contract, func(key, value common.Hash) bool {
+			slots++
+			return true
+		})
+		return slots, proofErr, eachErr, state.Error()
+	}
+	if slots, proofErr, eachErr, stateErr := read(); slots != 100 || proofErr != nil || eachErr != nil || stateErr != nil {
+		t.Fatalf("healthy: %d slots, errors %v, %v, %v", slots, proofErr, eachErr, stateErr)
+	}
+	// Lose a node below the storage root first, then the storage root itself
+	blob, err := diskdb.Get(storageRoot[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var children [][]byte
+	if err := rlp.DecodeBytes(blob, &children); err != nil {
+		t.Fatal(err)
+	}
+	for _, child := range children {
+		if len(child) == common.HashLength {
+			diskdb.Delete(child)
+		}
+	}
+	if _, proofErr, eachErr, stateErr := read(); proofErr == nil || eachErr == nil || stateErr == nil {
+		t.Errorf("lost nodes: errors %v, %v, %v", proofErr, eachErr, stateErr)
+	}
+	diskdb.Delete(storageRoot[:])
+	if _, proofErr, eachErr, stateErr := read(); proofErr == nil || eachErr == nil || stateErr == nil {
+		t.Errorf("lost root: errors %v, %v, %v", proofErr, eachErr, stateErr)
 	}
 }
