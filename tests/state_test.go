@@ -40,8 +40,7 @@ func TestState(t *testing.T) {
 	st.slow(`^stSystemOperationsTest/CallRecursiveBomb`)
 	st.slow(`^stTransactionTest/Opcodes_TransactionInit`)
 
-	st.skipLoad(`^stTimeConsuming/(CALLBlake2f_MaxRounds|static_Call50000_sha256)`, "takes very long")
-	st.skipLoad(`^stStaticCall/static_Call1MB`, "uses 1 GB of RAM per tested fork")
+	st.skipLoad(`^stTimeConsuming/CALLBlake2f_MaxRounds`, "takes more than 4 minutes")
 
 	// Broken tests:
 	// Expected failures:

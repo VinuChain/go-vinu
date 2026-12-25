@@ -49,12 +49,12 @@ func TestDifficulty(t *testing.T) {
 	dt.skipLoad("keyaddrtest\\.json", "not a difficulty test")
 	dt.skipLoad("txtest\\.json", "not a difficulty test")
 
-	dt.skipLoad("difficultyCustomHomestead\\.json", "old file with strange values")
-	dt.skipLoad("difficultyMorden\\.json", "old file with strange values")
-	dt.skipLoad("difficultyOlimpic\\.json", "old file with strange values")
+	dt.skipLoad("difficultyOlimpic\\.json", "Olympic, the test network before Frontier, had a block time limit that geth doesn't support")
 
 	dt.config("Ropsten", *params.RopstenChainConfig)
-	dt.config("Morden", *params.RopstenChainConfig)
+	dt.config("Morden", params.ChainConfig{
+		HomesteadBlock: big.NewInt(494000),
+	})
 	dt.config("Frontier", params.ChainConfig{})
 
 	dt.config("Homestead", params.ChainConfig{

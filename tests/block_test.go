@@ -35,20 +35,18 @@ func TestBlockchain(t *testing.T) {
 
 	// Most state tests also exist as block tests in the GeneralStateTests folder. They run
 	// in both forms, because block tests cover things like the receipt root as well.
-	bt.skipLoad(`.*/stTimeConsuming/.*`, "takes very long, and TestState runs 12 of them")
-	bt.skipLoad(`.*randomStatetest94.json.*`, "uses 4.6 TGas and runs out of memory")
+	bt.skipLoad(`^GeneralStateTests/stTimeConsuming/CALLBlake2f_MaxRounds`, "takes more than 4 minutes")
 	bt.walk(t, blockTestDir, runBlockTest(bt))
 }
 
-// TestLegacyBlockchain runs the block tests made before Istanbul. Only these cover blocks
-// under the rules from Frontier to Constantinople, such as their block rewards and
-// receipts.
+// TestLegacyBlockchain runs the block tests made before Istanbul. Only these cover
+// ordinary blocks under the rules from Frontier to Constantinople, such as their block
+// rewards and receipts.
 func TestLegacyBlockchain(t *testing.T) {
 	t.Parallel()
 
 	bt := new(testMatcher)
 	bt.skipLoad(`^GeneralStateTests/`, "TestState runs the state tests that these are made from")
-	bt.skipLoad(`.*bcForgedTest/bcForkUncle\.json`, "fails randomly: the choice between two equal chains is random")
 	bt.walk(t, legacyBlockTestDir, runBlockTest(bt))
 }
 
