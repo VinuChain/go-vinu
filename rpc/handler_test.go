@@ -290,6 +290,7 @@ func TestMethodContextOutlivesResponse(t *testing.T) {
 				reg    serviceRegistry
 				svc    = new(ctxService)
 				writes int
+				start  time.Time
 			)
 			if err := reg.registerName("ctx", svc); err != nil {
 				t.Fatal(err)
@@ -305,12 +306,14 @@ func TestMethodContextOutlivesResponse(t *testing.T) {
 					if err := ctx.Err(); err != nil {
 						t.Errorf("context of call %d ended before the response: %v", i, err)
 					}
-					if _, ok := ctx.Deadline(); !ok {
-						t.Errorf("context of call %d has no execution time limit", i)
+					min, max := start.Add(executionTimeLimit), time.Now().Add(executionTimeLimit)
+					if deadline, ok := ctx.Deadline(); !ok || deadline.Before(min) || deadline.After(max) {
+						t.Errorf("context of call %d has deadline %v, want %v to %v", i, deadline, min, max)
 					}
 				}
 			}
 			h := newHandler(context.Background(), conn, randomIDGenerator(), &reg)
+			start = time.Now()
 			test.run(h)
 			h.callWG.Wait()
 
