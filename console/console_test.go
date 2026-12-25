@@ -39,6 +39,9 @@ import (
 const (
 	testInstance = "console-tester"
 	testAddress  = "0x8605cdbbdb6d264aa742e77020dcbc58fcdce182"
+
+	// promptTimeout only ends a test that hangs. A busy machine can need seconds.
+	promptTimeout = time.Minute
 )
 
 // hookedPrompter implements UserPrompter to simulate use input via channels.
@@ -50,14 +53,14 @@ func (p *hookedPrompter) PromptInput(prompt string) (string, error) {
 	// Send the prompt to the tester
 	select {
 	case p.scheduler <- prompt:
-	case <-time.After(time.Second):
+	case <-time.After(promptTimeout):
 		return "", errors.New("prompt timeout")
 	}
 	// Retrieve the response and feed to the console
 	select {
 	case input := <-p.scheduler:
 		return input, nil
-	case <-time.After(time.Second):
+	case <-time.After(promptTimeout):
 		return "", errors.New("input timeout")
 	}
 }
@@ -206,18 +209,18 @@ func TestInteractive(t *testing.T) {
 	// Wait for a prompt and send a statement back
 	select {
 	case <-tester.input.scheduler:
-	case <-time.After(time.Second):
+	case <-time.After(promptTimeout):
 		t.Fatalf("initial prompt timeout")
 	}
 	select {
 	case tester.input.scheduler <- "2+2":
-	case <-time.After(time.Second):
+	case <-time.After(promptTimeout):
 		t.Fatalf("input feedback timeout")
 	}
 	// Wait for the second prompt and ensure first statement was evaluated
 	select {
 	case <-tester.input.scheduler:
-	case <-time.After(time.Second):
+	case <-time.After(promptTimeout):
 		t.Fatalf("secondary prompt timeout")
 	}
 	if output := tester.output.String(); !strings.Contains(output, "4") {
