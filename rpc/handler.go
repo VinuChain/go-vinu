@@ -85,6 +85,7 @@ type handler struct {
 type callProc struct {
 	ctx       context.Context
 	notifiers []*Notifier
+	cancels   []context.CancelFunc // release the contexts of executed methods
 }
 
 func newHandler(connCtx context.Context, conn jsonWriter, idgen func() ID, reg *serviceRegistry) *handler {
@@ -279,7 +280,14 @@ func (h *handler) startCallProc(fn func(*callProc)) bool {
 
 		ctx, cancel := context.WithCancel(h.rootCtx)
 		defer cancel()
-		fn(&callProc{ctx: ctx})
+
+		cp := &callProc{ctx: ctx}
+		defer func() {
+			for _, cancel := range cp.cancels {
+				cancel()
+			}
+		}()
+		fn(cp)
 	}()
 	return true
 }
@@ -419,8 +427,12 @@ func (h *handler) handleCall(cp *callProc, msg *jsonrpcMessage) *jsonrpcMessage 
 	}
 	start := time.Now()
 
+	// The context has to stay alive until the response has been written. Methods may
+	// wait for it to end before they call the client back, and the client must get the
+	// response first. The time limit still applies, so in a call or batch that runs
+	// longer than the limit a context can end before the response.
 	ctx, cancel := context.WithTimeout(cp.ctx, executionTimeLimit)
-	defer cancel()
+	cp.cancels = append(cp.cancels, cancel)
 
 	answer := h.runMethod(ctx, msg, callb, args)
 
