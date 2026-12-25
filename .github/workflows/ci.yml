@@ -28,6 +28,8 @@ permissions:
 # Each job has its own concurrency group. A newer push to a pull request
 # cancels the older run's copy of that job and starts at once. Pushes to
 # elemont / audit-impl are never cancelled: their group is the unique run ID.
+# Only re-run the newest run of a pull request: re-running an older one cancels
+# it.
 
 # go.mod pins the toolchain; keep this in sync with it.
 env:
@@ -111,18 +113,23 @@ jobs:
         # carries the batch/concurrency limiter. These are the places where a
         # data race would be consensus- or DoS-relevant.
         #
-        # Known-flaky tests, here and in the unit test job. None of these
-        # failures came with a data race report. If one fails without such a
-        # report, re-run; if it keeps failing, treat it as a real regression.
-        #   - rpc/TestClientNotificationStorm: depends on the runner's CPU and
-        #     load, see VinuChain/VinuChain#35
+        # Known-flaky tests, here and in the unit test job. Re-run only if the
+        # failure shows exactly the message below, and add a link to the failed
+        # run to the issue first. Any other message from these tests, or any
+        # data race report, is a real regression.
+        #   - rpc/TestClientNotificationStorm: "didn't get expected error".
+        #     Depends on the runner's CPU and load. VinuChain/VinuChain#35
         #   - core/state/snapshot
-        #     TestDiffLayerExternalInvalidationPartialFlatten: depends on a
-        #     random bloom filter offset, see VinuChain/VinuChain#29
-        #   - core/TestChainIndexerWithChildren (unit test job only): cause
-        #     unknown, see VinuChain/VinuChain#36
-        #   - rpc/TestServer/revcall2: a callback can be sent before the
-        #     response, see VinuChain/VinuChain#37
+        #     TestDiffLayerExternalInvalidationPartialFlatten: "stale reference
+        #     returned account" or "... storage slot", with err <nil>. A real
+        #     bug in the library, not yet fixed. VinuChain/VinuChain#29
+        #   - rpc/TestServer/revcall2: "wrong line from server", twice, with
+        #     the response and the callback swapped. A real bug in the library,
+        #     not yet fixed. VinuChain/VinuChain#37
+        #   - core/TestChainIndexerWithChildren: "Canonical section count
+        #     mismatch", one section fewer than wanted. A real bug in the
+        #     library, not yet fixed. Unit test job only: this package has never
+        #     run under the race detector in CI. VinuChain/VinuChain#36
         run: |
           go test -race \
             ./core/types/... \

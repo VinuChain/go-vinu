@@ -93,7 +93,7 @@ make test        # full module suite (some upstream-inherited packages may fail)
 ```
 
 CI runs `make`-equivalent build + vet + the fork-touched test packages on every
-push and pull request — see [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+pull request and on pushes to `elemont` and `audit-impl` — see [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 ## Versioning
 

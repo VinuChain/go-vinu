@@ -148,9 +148,10 @@ Policy:
 3. **p2p / sync / discovery** code is inherited unmodified from the 1.10.8 base.
    Whether the VinuChain node actually runs this repo's devp2p server determines
    whether the inherited p2p DoS CVEs apply at all; see `SECURITY-TRIAGE.md`.
-4. **CI gates merges:** every push/PR runs build + vet + the fork-touched test
-   packages (`.github/workflows/ci.yml`). Consensus-sensitive code merges only
-   through a green gate.
+4. **Merge only on green CI:** every pull request, and every push to `elemont` or
+   `audit-impl`, runs build + vet + the fork-touched test packages + the race
+   detector (`.github/workflows/ci.yml`). GitHub does not enforce this: `elemont`
+   has no branch protection, so whoever merges must check that CI is green.
 5. **Out of scope** (deliberately not churned): `mobile/`, `swarm/` (stub),
    `les/` beyond the gas-cap touch — diff noise for zero consensus value.
 
