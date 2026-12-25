@@ -5,8 +5,9 @@ name: CI
 # Rationale (see audit report 02-go-vinu.md, finding H3): this is a
 # consensus-critical EVM/state/types library with ~3.2k lines of fork tests
 # that previously never ran in CI. This workflow turns those tests into a real
-# safety net: every push and pull request runs build + vet + the fork-touched
-# test packages, plus the race detector on the most concurrency-sensitive ones.
+# safety net: every pull request and every push to elemont / audit-impl runs
+# build + vet + the fork-touched test packages, plus the race detector on the
+# most concurrency-sensitive ones.
 #
 # Scope decision: we deliberately do NOT run the full upstream `go test ./...`
 # matrix. The VinuChain node repo is the integration harness; here we gate the
@@ -20,6 +21,16 @@ on:
     branches: [elemont, audit-impl]
   pull_request:
 
+# Least privilege: every job only reads the repository.
+permissions:
+  contents: read
+
+# Each job has its own concurrency group. A newer push to a pull request
+# cancels the older run's copy of that job and starts at once. Pushes to
+# elemont / audit-impl are never cancelled: their group is the unique run ID.
+# Only re-run the newest run of a pull request: re-running an older one cancels
+# it.
+
 # go.mod pins the toolchain; keep this in sync with it.
 env:
   GO_VERSION: "1.25.13"
@@ -28,13 +39,17 @@ jobs:
   build:
     name: build + vet
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: ci-build-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
-          # No actions/cache: the audit brief forbids it and the toolchain
-          # download dominates anyway.
+          # No actions/cache: the audit brief forbids it. Whether to lift
+          # that is tracked in VinuChain/VinuChain#30.
           cache: false
       - name: go build ./...
         run: go build ./...
@@ -44,7 +59,13 @@ jobs:
   test:
     name: unit tests (fork packages)
     runs-on: ubuntu-latest
-    needs: build
+    timeout-minutes: 20
+    concurrency:
+      group: ci-test-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    # No `needs: build`: this job compiles everything it tests by itself and
+    # uses nothing the build job produces, so it runs in parallel with it. The
+    # workflow still fails if any job fails.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -70,7 +91,17 @@ jobs:
   race:
     name: race detector (concurrency-sensitive packages)
     runs-on: ubuntu-latest
-    needs: build
+    # Above Go's own 10-minute limit per package, so a hung test still prints
+    # its stack traces.
+    timeout-minutes: 25
+    concurrency:
+      group: ci-race-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    # Runs in parallel with build + vet (see the note on the test job).
+    #
+    # Do not move rpc to a job of its own to save time while
+    # VinuChain/VinuChain#35 is open. It makes TestClientNotificationStorm fail
+    # most of the time on AMD EPYC 7763 runners.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -82,12 +113,23 @@ jobs:
         # carries the batch/concurrency limiter. These are the places where a
         # data race would be consensus- or DoS-relevant.
         #
-        # Known-flaky under load (fork-inherited geth-era timing tests, NOT
-        # consensus issues): rpc/TestClientNotificationStorm and some core/
-        # blockchain/txpool tests occasionally fail under -race on a busy
-        # runner. They pass on isolated re-run. If one trips the job, re-run;
-        # do not treat a single -race failure in those as a real regression
-        # without reproducing it in isolation first.
+        # Known-flaky tests, here and in the unit test job. Re-run only if the
+        # failure shows exactly the message below, and add a link to the failed
+        # run to the issue first. Any other message from these tests, or any
+        # data race report, is a real regression.
+        #   - rpc/TestClientNotificationStorm: "didn't get expected error".
+        #     Depends on the runner's CPU and load. VinuChain/VinuChain#35
+        #   - core/state/snapshot
+        #     TestDiffLayerExternalInvalidationPartialFlatten: "stale reference
+        #     returned account" or "... storage slot", with err <nil>. A real
+        #     bug in the library; its fix is tracked in VinuChain/VinuChain#29
+        #   - rpc/TestServer/revcall2: "wrong line from server", twice, with
+        #     the response and the callback swapped. A real bug in the library;
+        #     its fix is tracked in VinuChain/VinuChain#37
+        #   - core/TestChainIndexerWithChildren: "Canonical section count
+        #     mismatch", one section fewer than wanted. Unit test job only: the
+        #     race job does not run this package. A real bug in the library; its
+        #     fix is tracked in VinuChain/VinuChain#36
         run: |
           go test -race \
             ./core/types/... \
