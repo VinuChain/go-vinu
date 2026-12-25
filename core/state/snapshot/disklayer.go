@@ -18,12 +18,14 @@ package snapshot
 
 import (
 	"bytes"
+	"fmt"
 	"sync"
 
 	"github.com/VictoriaMetrics/fastcache"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/ethdb"
+	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/trie"
 )
@@ -73,9 +75,16 @@ func (dl *diskLayer) Account(hash common.Hash) (*Account, error) {
 	if len(data) == 0 { // can be both nil and []byte{}
 		return nil, nil
 	}
+	return decodeAccount(hash, data)
+}
+
+// decodeAccount decodes an account in the slim data format. A damaged entry is
+// returned as an error, so that the caller reads the account from the trie.
+func decodeAccount(hash common.Hash, data []byte) (*Account, error) {
 	account := new(Account)
 	if err := rlp.DecodeBytes(data, account); err != nil {
-		panic(err)
+		log.Error("Failed to decode snapshot account", "hash", hash, "err", err)
+		return nil, fmt.Errorf("can't decode snapshot account %x: %v", hash, err)
 	}
 	return account, nil
 }
@@ -106,7 +115,11 @@ func (dl *diskLayer) AccountRLP(hash common.Hash) ([]byte, error) {
 		return blob, nil
 	}
 	// Cache doesn't contain account, pull from disk and cache for later
-	blob := rawdb.ReadAccountSnapshot(dl.diskdb, hash)
+	blob, err := rawdb.ReadAccountSnapshot(dl.diskdb, hash)
+	if err != nil {
+		log.Error("Failed to read snapshot account", "hash", hash, "err", err)
+		return nil, err
+	}
 	dl.cache.Set(hash[:], blob)
 
 	snapshotCleanAccountMissMeter.Mark(1)
@@ -146,7 +159,11 @@ func (dl *diskLayer) Storage(accountHash, storageHash common.Hash) ([]byte, erro
 		return blob, nil
 	}
 	// Cache doesn't contain storage slot, pull from disk and cache for later
-	blob := rawdb.ReadStorageSnapshot(dl.diskdb, accountHash, storageHash)
+	blob, err := rawdb.ReadStorageSnapshot(dl.diskdb, accountHash, storageHash)
+	if err != nil {
+		log.Error("Failed to read snapshot storage", "account", accountHash, "slot", storageHash, "err", err)
+		return nil, err
+	}
 	dl.cache.Set(key, blob)
 
 	snapshotCleanStorageMissMeter.Mark(1)

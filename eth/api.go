@@ -434,6 +434,9 @@ func (api *PrivateDebugAPI) StorageRangeAt(blockHash common.Hash, txIndex int, c
 		return StorageRangeResult{}, err
 	}
 	st := statedb.StorageTrie(contractAddress)
+	if err := statedb.Error(); err != nil {
+		return StorageRangeResult{}, err
+	}
 	if st == nil {
 		return StorageRangeResult{}, fmt.Errorf("account %x doesn't exist", contractAddress)
 	}

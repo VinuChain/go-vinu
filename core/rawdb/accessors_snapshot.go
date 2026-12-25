@@ -18,10 +18,12 @@ package rawdb
 
 import (
 	"encoding/binary"
+	"errors"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/log"
+	"github.com/syndtr/goleveldb/leveldb"
 )
 
 // ReadSnapshotDisabled retrieves if the snapshot maintenance is disabled.
@@ -72,10 +74,35 @@ func DeleteSnapshotRoot(db ethdb.KeyValueWriter) {
 	}
 }
 
-// ReadAccountSnapshot retrieves the snapshot entry of an account trie leaf.
-func ReadAccountSnapshot(db ethdb.KeyValueReader, hash common.Hash) []byte {
-	data, _ := db.Get(accountSnapshotKey(hash))
-	return data
+// readSnapshotEntry retrieves a snapshot entry. It returns nil if the entry does
+// not exist, and an error if it could not be read.
+func readSnapshotEntry(db ethdb.KeyValueReader, key []byte) ([]byte, error) {
+	data, err := db.Get(key)
+	if err == nil {
+		return data, nil
+	}
+	if isNotFound(err) {
+		return nil, nil
+	}
+	// Databases have no common error for a missing key, so ask before treating an
+	// unknown one as a failure.
+	if exists, hasErr := db.Has(key); hasErr == nil && !exists {
+		return nil, nil
+	}
+	return nil, err
+}
+
+// isNotFound reports whether err is a known error for a missing key: goleveldb's,
+// or the text used by memorydb and by the VinuChain node's database (the nokeyiserr
+// package of lachesis-base). It only saves a second lookup for each missing entry.
+func isNotFound(err error) bool {
+	return errors.Is(err, leveldb.ErrNotFound) || err.Error() == "not found"
+}
+
+// ReadAccountSnapshot retrieves the snapshot entry of an account trie leaf. It
+// returns nil if there is none, and an error if it could not be read.
+func ReadAccountSnapshot(db ethdb.KeyValueReader, hash common.Hash) ([]byte, error) {
+	return readSnapshotEntry(db, accountSnapshotKey(hash))
 }
 
 // WriteAccountSnapshot stores the snapshot entry of an account trie leaf.
@@ -92,10 +119,10 @@ func DeleteAccountSnapshot(db ethdb.KeyValueWriter, hash common.Hash) {
 	}
 }
 
-// ReadStorageSnapshot retrieves the snapshot entry of an storage trie leaf.
-func ReadStorageSnapshot(db ethdb.KeyValueReader, accountHash, storageHash common.Hash) []byte {
-	data, _ := db.Get(storageSnapshotKey(accountHash, storageHash))
-	return data
+// ReadStorageSnapshot retrieves the snapshot entry of an storage trie leaf. It
+// returns nil if there is none, and an error if it could not be read.
+func ReadStorageSnapshot(db ethdb.KeyValueReader, accountHash, storageHash common.Hash) ([]byte, error) {
+	return readSnapshotEntry(db, storageSnapshotKey(accountHash, storageHash))
 }
 
 // WriteStorageSnapshot stores the snapshot entry of an storage trie leaf.

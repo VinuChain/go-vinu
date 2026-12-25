@@ -26,9 +26,13 @@ import (
 
 	"github.com/davecgh/go-spew/spew"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/consensus/ethash"
+	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/params"
 )
 
 var dumper = spew.ConfigState{Indent: "    "}
@@ -216,5 +220,48 @@ func TestStorageRangeAt(t *testing.T) {
 			t.Fatalf("wrong result for range 0x%x.., limit %d:\ngot %s\nwant %s",
 				test.start, test.limit, dumper.Sdump(result), dumper.Sdump(&test.want))
 		}
+	}
+}
+
+// Tests that StorageRangeAt returns an error instead of an empty range if the storage
+// can't be read.
+func TestStorageRangeAtFailedRead(t *testing.T) {
+	var (
+		db       = rawdb.NewMemoryDatabase()
+		contract = common.HexToAddress("0x01ff")
+		engine   = ethash.NewFaker()
+		gspec    = &core.Genesis{
+			Config: params.TestChainConfig,
+			Alloc: core.GenesisAlloc{contract: {
+				Balance: big.NewInt(1),
+				Storage: map[common.Hash]common.Hash{common.HexToHash("0x01"): common.HexToHash("0x02")},
+			}},
+		}
+		genesis = gspec.MustCommit(db)
+	)
+	blocks, _ := core.GenerateChain(gspec.Config, genesis, engine, db, 1, nil)
+	chain, err := core.NewBlockChain(db, &core.CacheConfig{TrieDirtyLimit: 256}, gspec.Config, engine, vm.Config{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer chain.Stop()
+	if _, err := chain.InsertChain(blocks); err != nil {
+		t.Fatal(err)
+	}
+	api := NewPrivateDebugAPI(&Ethereum{blockchain: chain, chainDb: db})
+	result, err := api.StorageRangeAt(blocks[0].Hash(), 0, contract, nil, 10)
+	if err != nil || len(result.Storage) != 1 {
+		t.Fatalf("healthy: have %v, %v", result, err)
+	}
+	statedb, err := state.New(genesis.Root(), state.NewDatabase(db), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := statedb.StorageTrie(contract).Hash()
+	if err := db.Delete(root[:]); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := api.StorageRangeAt(blocks[0].Hash(), 0, contract, nil, 10); err == nil {
+		t.Errorf("lost storage: have %v, want an error", result)
 	}
 }

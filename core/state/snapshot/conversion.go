@@ -349,6 +349,10 @@ func generateTrieRoot(db ethdb.KeyValueWriter, it Iterator, account common.Hash,
 			logged, processed = time.Now(), 0
 		}
 	}
+	// Don't take a failed read for the end of the entries
+	if err := it.Error(); err != nil {
+		return stop(err)
+	}
 	// Commit the last part statistic.
 	if processed > 0 && stats != nil {
 		if account == (common.Hash{}) {
