@@ -124,8 +124,12 @@ jobs:
         # Hide the passed subtests (about 200,000 lines), but show everything skipped.
         run: |
           case "$PART" in
-            # Everything that the other parts don't run, so no test can be forgotten.
-            state) go test -v ./tests -skip '^(TestBlockchain|TestLegacyBlockchain)$' ;;
+            # First the tests that read test data. They have to run and pass. Then everything
+            # that isn't named in any part, so no test can be forgotten.
+            state)
+              named="TestState TestRLP TestDifficulty TestTransaction TestDataFolders"
+              bash .github/scripts/go-test-named.sh ./tests -- $named
+              go test -v ./tests -skip "^(TestBlockchain|TestLegacyBlockchain|${named// /|})\$" ;;
             blocks) bash .github/scripts/go-test-named.sh ./tests -- TestBlockchain ;;
             "legacy blocks") bash .github/scripts/go-test-named.sh ./tests -- TestLegacyBlockchain ;;
             *) echo "unknown part: $PART"; exit 1 ;;

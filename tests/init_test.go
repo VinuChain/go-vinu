@@ -114,6 +114,12 @@ type testFailure struct {
 	reason string
 }
 
+// testFormat is implemented by all test types.
+type testFormat interface {
+	// checkFormat fails if the test has fields that the test type doesn't know.
+	checkFormat(in json.RawMessage) error
+}
+
 // skipShortMode skips tests matching when the -short flag is used.
 func (tm *testMatcher) slow(pattern string) {
 	tm.slowpat = append(tm.slowpat, regexp.MustCompile(pattern))
@@ -165,14 +171,16 @@ func (tm *testMatcher) findSkip(name string) (reason string, skipload bool) {
 	return "", false
 }
 
-// findConfig returns the chain config matching defined patterns.
+// findConfig returns the chain config matching defined patterns. It fails if there is none,
+// because the test would run with the wrong rules.
 func (tm *testMatcher) findConfig(t *testing.T) *params.ChainConfig {
 	for _, m := range tm.configpat {
 		if m.p.MatchString(t.Name()) {
 			return &m.config
 		}
 	}
-	return new(params.ChainConfig)
+	t.Fatal("no chain config for this test")
+	return nil
 }
 
 // checkFailure checks whether a failure is expected.
@@ -255,6 +263,21 @@ func (tm *testMatcher) runTestFile(t *testing.T, path, name string, runTest inte
 		}
 	}
 	t.Parallel()
+
+	// Check that this package knows the format of all tests in the file.
+	var raw map[string]json.RawMessage
+	if err := readJSONFile(path, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) == 0 {
+		t.Fatal("no tests in the file")
+	}
+	format := reflect.Zero(reflect.TypeOf(runTest).In(2)).Interface().(testFormat)
+	for key, test := range raw {
+		if err := format.checkFormat(test); err != nil {
+			t.Fatalf("test %s has an unknown format: %v", key, err)
+		}
+	}
 
 	// Load the file as map[string]<testType>.
 	m := makeMapFromTestFunc(runTest)

@@ -48,8 +48,25 @@ var unusedTestDirs = map[string]string{
 	filepath.Join(baseDir, "src"):                                      "sources of the tests",
 }
 
+// otherFiles are the files outside of unusedTestDirs that are not JSON tests.
+var otherFiles = map[string]bool{
+	filepath.Join(baseDir, ".gitignore"):                            true,
+	filepath.Join(baseDir, ".travis.yml"):                           true,
+	filepath.Join(baseDir, "CHANGELOG.md"):                          true,
+	filepath.Join(baseDir, "LICENSE"):                               true,
+	filepath.Join(baseDir, "Makefile"):                              true,
+	filepath.Join(baseDir, "PRLOG.md"):                              true,
+	filepath.Join(baseDir, "README.md"):                             true,
+	filepath.Join(baseDir, "TODO"):                                  true,
+	filepath.Join(baseDir, "requirements.txt"):                      true,
+	filepath.Join(baseDir, "test.py"):                               true,
+	filepath.Join(baseDir, "GeneralStateTests", "stShift", ".stub"): true,
+	filepath.Join(baseDir, "LegacyTests", "Constantinople", "GeneralStateTests", "stShift", ".stub"): true,
+}
+
 // TestDataFolders fails if the test data has a folder that is neither used nor listed as
-// unused, so that new tests can't be missed when the data is updated.
+// unused, or a file that is neither a JSON test in a used folder nor listed, so that new
+// tests can't be missed when the data is updated.
 func TestDataFolders(t *testing.T) {
 	if _, err := os.Stat(blockTestDir); os.IsNotExist(err) && !requireTestData {
 		t.Skip("missing test files")
@@ -66,6 +83,11 @@ func TestDataFolders(t *testing.T) {
 			t.Errorf("%s does not exist, remove it from the list", dir)
 		}
 	}
+	for file := range otherFiles {
+		if !found[file] {
+			t.Errorf("%s does not exist, remove it from the list", file)
+		}
+	}
 }
 
 func checkTestDataFolders(t *testing.T, parent string, found map[string]bool) {
@@ -74,10 +96,14 @@ func checkTestDataFolders(t *testing.T, parent string, found map[string]bool) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
+		dir := filepath.Join(parent, entry.Name())
+		if entry.Name() == ".git" {
+			continue // a file in a submodule, a folder in a clone
+		}
 		if !entry.IsDir() {
+			checkOtherFile(t, dir, found)
 			continue
 		}
-		dir := filepath.Join(parent, entry.Name())
 		if reason := unusedTestDirs[dir]; reason != "" {
 			found[dir] = true
 			t.Run(filepath.ToSlash(dir), func(t *testing.T) {
@@ -89,6 +115,15 @@ func checkTestDataFolders(t *testing.T, parent string, found map[string]bool) {
 		for _, used := range usedTestDirs {
 			if used == dir {
 				known, found[dir] = true, true
+				err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+					if err == nil && !info.IsDir() && filepath.Ext(path) != ".json" {
+						checkOtherFile(t, path, found)
+					}
+					return err
+				})
+				if err != nil {
+					t.Error(err)
+				}
 			} else if strings.HasPrefix(used, dir+string(filepath.Separator)) {
 				known = true
 				checkTestDataFolders(t, dir, found)
@@ -98,5 +133,13 @@ func checkTestDataFolders(t *testing.T, parent string, found map[string]bool) {
 		if !known {
 			t.Errorf("no test reads %s: add a test, or a reason to unusedTestDirs", dir)
 		}
+	}
+}
+
+// checkOtherFile fails for a file that no test reads, unless it is listed.
+func checkOtherFile(t *testing.T, path string, found map[string]bool) {
+	found[path] = true
+	if !otherFiles[path] {
+		t.Errorf("no test reads the file %s: add a test, or the file to otherFiles", path)
 	}
 }

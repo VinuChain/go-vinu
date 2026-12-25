@@ -39,9 +39,9 @@ func TestBlockchain(t *testing.T) {
 	bt.walk(t, blockTestDir, runBlockTest(bt))
 }
 
-// TestLegacyBlockchain runs the block tests made before Istanbul. Only these cover
-// ordinary blocks under the rules from Frontier to Constantinople, such as their block
-// rewards and receipts.
+// TestLegacyBlockchain runs the block tests made before Istanbul. Apart from
+// sloadGasCost in TestBlockchain, only these cover ordinary blocks under the rules from
+// Frontier to Constantinople, such as their block rewards and receipts.
 func TestLegacyBlockchain(t *testing.T) {
 	t.Parallel()
 

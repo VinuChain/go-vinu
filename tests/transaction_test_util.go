@@ -29,14 +29,15 @@ import (
 
 // TransactionTest checks RLP decoding and sender derivation of transactions.
 type TransactionTest struct {
-	RLP            hexutil.Bytes `json:"rlp"`
-	Byzantium      ttFork
-	Constantinople ttFork
-	Istanbul       ttFork
-	EIP150         ttFork
-	EIP158         ttFork
-	Frontier       ttFork
-	Homestead      ttFork
+	RLP               hexutil.Bytes `json:"rlp"`
+	Byzantium         ttFork
+	Constantinople    ttFork
+	ConstantinopleFix ttFork
+	Istanbul          ttFork
+	EIP150            ttFork
+	EIP158            ttFork
+	Frontier          ttFork
+	Homestead         ttFork
 }
 
 type ttFork struct {
@@ -79,6 +80,7 @@ func (tt *TransactionTest) Run(config *params.ChainConfig) error {
 		{"EIP158", types.NewEIP155Signer(config.ChainID), tt.EIP158, true, false},
 		{"Byzantium", types.NewEIP155Signer(config.ChainID), tt.Byzantium, true, false},
 		{"Constantinople", types.NewEIP155Signer(config.ChainID), tt.Constantinople, true, false},
+		{"ConstantinopleFix", types.NewEIP155Signer(config.ChainID), tt.ConstantinopleFix, true, false},
 		{"Istanbul", types.NewEIP155Signer(config.ChainID), tt.Istanbul, true, true},
 	} {
 		sender, txhash, err := validateTx(tt.RLP, testcase.signer, testcase.isHomestead, testcase.isIstanbul)
