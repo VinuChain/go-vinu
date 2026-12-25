@@ -18,6 +18,7 @@ package tests
 
 import (
 	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -79,8 +80,11 @@ func TestDifficulty(t *testing.T) {
 	dt.walk(t, difficultyTestDir, func(t *testing.T, name string, test *DifficultyTest) {
 		cfg := dt.findConfig(t)
 		if test.ParentDifficulty.Cmp(params.MinimumDifficulty) < 0 {
+			// Only these files have such tests. Anywhere else, the value is wrong.
+			if !strings.HasPrefix(name, "difficultyCustomHomestead.json/") && !strings.HasPrefix(name, "difficultyCustomMainNetwork.json/") {
+				t.Fatalf("parent difficulty %v is below the minimum", test.ParentDifficulty)
+			}
 			t.Skip("difficulty below minimum")
-			return
 		}
 		if err := dt.checkFailure(t, test.Run(cfg)); err != nil {
 			t.Error(err)

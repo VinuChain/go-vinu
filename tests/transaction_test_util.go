@@ -41,8 +41,9 @@ type TransactionTest struct {
 }
 
 type ttFork struct {
-	Sender common.UnprefixedAddress `json:"sender"`
-	Hash   common.UnprefixedHash    `json:"hash"`
+	// Without a sender and a hash, the transaction has to be rejected.
+	Sender *common.UnprefixedAddress `json:"sender"`
+	Hash   *common.UnprefixedHash    `json:"hash"`
 }
 
 func (tt *TransactionTest) Run(config *params.ChainConfig) error {
@@ -85,7 +86,7 @@ func (tt *TransactionTest) Run(config *params.ChainConfig) error {
 	} {
 		sender, txhash, err := validateTx(tt.RLP, testcase.signer, testcase.isHomestead, testcase.isIstanbul)
 
-		if testcase.fork.Sender == (common.UnprefixedAddress{}) {
+		if testcase.fork.Sender == nil && testcase.fork.Hash == nil {
 			if err == nil {
 				return fmt.Errorf("expected error, got none (address %v)[%v]", sender.String(), testcase.name)
 			}
@@ -95,17 +96,14 @@ func (tt *TransactionTest) Run(config *params.ChainConfig) error {
 		if err != nil {
 			return fmt.Errorf("got error, expected none: %v", err)
 		}
-		if sender == nil {
-			return fmt.Errorf("sender was nil, should be %x", common.Address(testcase.fork.Sender))
+		if testcase.fork.Sender == nil || testcase.fork.Hash == nil {
+			return fmt.Errorf("%s: needs both hash and sender, or neither", testcase.name)
 		}
-		if *sender != common.Address(testcase.fork.Sender) {
-			return fmt.Errorf("sender mismatch: got %x, want %x", sender, testcase.fork.Sender)
+		if *sender != common.Address(*testcase.fork.Sender) {
+			return fmt.Errorf("sender mismatch: got %x, want %x", *sender, *testcase.fork.Sender)
 		}
-		if txhash == nil {
-			return fmt.Errorf("txhash was nil, should be %x", common.Hash(testcase.fork.Hash))
-		}
-		if *txhash != common.Hash(testcase.fork.Hash) {
-			return fmt.Errorf("hash mismatch: got %x, want %x", *txhash, testcase.fork.Hash)
+		if *txhash != common.Hash(*testcase.fork.Hash) {
+			return fmt.Errorf("hash mismatch: got %x, want %x", *txhash, *testcase.fork.Hash)
 		}
 	}
 	return nil

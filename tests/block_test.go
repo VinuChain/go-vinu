@@ -17,6 +17,7 @@
 package tests
 
 import (
+	"regexp"
 	"testing"
 )
 
@@ -36,7 +37,7 @@ func TestBlockchain(t *testing.T) {
 	// Most state tests also exist as block tests in the GeneralStateTests folder. They run
 	// in both forms, because block tests cover things like the receipt root as well.
 	bt.skipLoad(`^GeneralStateTests/stTimeConsuming/CALLBlake2f_MaxRounds`, "takes more than 4 minutes")
-	bt.walk(t, blockTestDir, runBlockTest(bt))
+	bt.walk(t, blockTestDir, runBlockTest(bt, ""))
 }
 
 // TestLegacyBlockchain runs the block tests made before Istanbul. Apart from
@@ -47,11 +48,19 @@ func TestLegacyBlockchain(t *testing.T) {
 
 	bt := new(testMatcher)
 	bt.skipLoad(`^GeneralStateTests/`, "TestState runs the state tests that these are made from")
-	bt.walk(t, legacyBlockTestDir, runBlockTest(bt))
+	// Some of these old tests don't name the expected error, or how the blocks are sealed.
+	bt.walk(t, legacyBlockTestDir, runBlockTest(bt, `^InvalidBlocks/bcForgedTest/(bcForkBlockTest|bcForkUncle|bcInvalidRLPTest)\.json`))
 }
 
-func runBlockTest(bt *testMatcher) func(t *testing.T, name string, test *BlockTest) {
+// runBlockTest returns the function that runs a block test. The pattern incomplete matches the
+// tests that don't have to pass checkComplete.
+func runBlockTest(bt *testMatcher, incomplete string) func(t *testing.T, name string, test *BlockTest) {
 	return func(t *testing.T, name string, test *BlockTest) {
+		if incomplete == "" || !regexp.MustCompile(incomplete).MatchString(name) {
+			if err := test.checkComplete(); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := bt.checkFailure(t, test.Run(false)); err != nil {
 			t.Errorf("test without snapshotter failed: %v", err)
 		}

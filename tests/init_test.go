@@ -219,6 +219,9 @@ func (tm *testMatcher) walk(t *testing.T, dir string, runTest interface{}) {
 	}
 	found := false
 	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
 		name := filepath.ToSlash(strings.TrimPrefix(path, dir+string(filepath.Separator)))
 		if info.IsDir() {
 			if reason, skipload := tm.findSkip(name + "/"); skipload {
@@ -265,8 +268,12 @@ func (tm *testMatcher) runTestFile(t *testing.T, path, name string, runTest inte
 	t.Parallel()
 
 	// Check that this package knows the format of all tests in the file.
-	var raw map[string]json.RawMessage
-	if err := readJSONFile(path, &raw); err != nil {
+	var file json.RawMessage
+	if err := readJSONFile(path, &file); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := objectFields(file)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(raw) == 0 {

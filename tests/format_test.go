@@ -17,6 +17,7 @@
 package tests
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,31 +31,46 @@ import (
 // looks like one that was correctly rejected.
 //
 // Fields that the tests in this package don't use are listed as optional.
+//
+// The accounts in pre aren't checked. An account field with another name would be ignored,
+// but that changes the state root that every state test compares, and the genesis hash that
+// every block test compares.
 
 func (*StateTest) checkFormat(in json.RawMessage) error {
 	test, err := checkFields(in, "env pre transaction post", "_info")
 	if err != nil {
 		return err
 	}
-	if _, err := checkFields(test["env"], "currentCoinbase currentDifficulty currentGasLimit currentNumber currentTimestamp", "currentBaseFee previousHash"); err != nil {
+	env, err := checkFields(test["env"], "currentCoinbase currentDifficulty currentGasLimit currentNumber currentTimestamp", "currentBaseFee previousHash")
+	if err != nil {
 		return fmt.Errorf("env: %v", err)
 	}
 	tx, err := checkFields(test["transaction"], "data gasLimit nonce secretKey to value", "accessLists gasPrice maxFeePerGas maxPriorityFeePerGas")
 	if err != nil {
 		return fmt.Errorf("transaction: %v", err)
 	}
+	if isEmpty(tx["secretKey"]) {
+		return errors.New("transaction: no secret key")
+	}
 	if tx["gasPrice"] == nil && (tx["maxFeePerGas"] == nil || tx["maxPriorityFeePerGas"] == nil) {
 		return errors.New("transaction: no gas price")
 	}
-	var post map[string][]json.RawMessage
-	if err := json.Unmarshal(test["post"], &post); err != nil {
+	post, err := objectFields(test["post"])
+	if err != nil {
 		return fmt.Errorf("post: %v", err)
 	}
 	if len(post) == 0 {
 		return errors.New("post: no rule set")
 	}
+	if post["London"] != nil && env["currentBaseFee"] == nil {
+		return errors.New("env: no base fee for London")
+	}
 	// Run fails if it doesn't know the rule set.
-	for fork, results := range post {
+	for fork, in := range post {
+		var results []json.RawMessage
+		if err := json.Unmarshal(in, &results); err != nil {
+			return fmt.Errorf("post: %s: %v", fork, err)
+		}
 		if len(results) == 0 {
 			return fmt.Errorf("post: no result for %s", fork)
 		}
@@ -74,8 +90,8 @@ func (*StateTest) checkFormat(in json.RawMessage) error {
 func (*BlockTest) checkFormat(in json.RawMessage) error {
 	const header = "bloom coinbase difficulty extraData gasLimit gasUsed hash mixHash nonce number parentHash receiptTrie stateRoot timestamp transactionsTrie uncleHash"
 
-	// Run fails if it doesn't know the network. Without a sealEngine, it checks the proof of
-	// work. The state root in the headers covers postStateHash.
+	// Run fails if it doesn't know the network or the sealEngine, see also checkComplete.
+	// The state root in the headers covers postStateHash.
 	test, err := checkFields(in, "blocks genesisBlockHeader lastblockhash network pre", "_info genesisRLP postState postStateHash sealEngine")
 	if err != nil {
 		return err
@@ -99,6 +115,9 @@ func (*BlockTest) checkFormat(in json.RawMessage) error {
 		if err != nil {
 			return fmt.Errorf("block %d: %v", i, err)
 		}
+		if isEmpty(block["rlp"]) {
+			return fmt.Errorf("block %d: empty rlp", i)
+		}
 		if block["blockHeader"] != nil {
 			if _, err := checkFields(block["blockHeader"], header, "baseFeePerGas"); err != nil {
 				return fmt.Errorf("block %d: blockHeader: %v", i, err)
@@ -115,22 +134,28 @@ func (*TransactionTest) checkFormat(in json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+	if isEmpty(test["rlp"]) {
+		return errors.New("empty rlp")
+	}
 	for _, fork := range strings.Fields(forks) {
-		result, err := checkFields(test[fork], "", "hash sender")
-		if err != nil {
+		// Run fails if there is only one of them.
+		if _, err := checkFields(test[fork], "", "hash sender"); err != nil {
 			return fmt.Errorf("%s: %v", fork, err)
-		}
-		// Without a result, the transaction has to be rejected.
-		if len(result) != 0 && len(result) != 2 {
-			return fmt.Errorf("%s: needs both hash and sender, or neither", fork)
 		}
 	}
 	return nil
 }
 
 func (*RLPTest) checkFormat(in json.RawMessage) error {
-	_, err := checkFields(in, "in out", "")
-	return err
+	test, err := checkFields(in, "in out", "")
+	if err != nil {
+		return err
+	}
+	// The quotes make no difference here.
+	if len(test["out"])%2 != 0 {
+		return errors.New("out has an odd number of digits")
+	}
+	return nil
 }
 
 func (*DifficultyTest) checkFormat(in json.RawMessage) error {
@@ -140,17 +165,17 @@ func (*DifficultyTest) checkFormat(in json.RawMessage) error {
 
 // checkFields returns the fields of a JSON object. It fails if a required field is missing,
 // or if there is a field that is neither required nor optional. The names are separated by
-// spaces. An optional name that ends with * stands for all fields that start with it.
+// spaces. No field may be null. An optional name that ends with * stands for all fields that start with it.
 func checkFields(in json.RawMessage, required, optional string) (map[string]json.RawMessage, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(in, &fields); err != nil {
+	fields, err := objectFields(in)
+	if err != nil {
 		return nil, err
 	}
 	var problems []string
 	known := make(map[string]bool)
 	for _, name := range strings.Fields(required) {
 		known[name] = true
-		if fields[name] == nil || string(fields[name]) == "null" {
+		if fields[name] == nil {
 			problems = append(problems, "missing field "+name)
 		}
 	}
@@ -162,7 +187,10 @@ func checkFields(in json.RawMessage, required, optional string) (map[string]json
 			known[name] = true
 		}
 	}
-	for name := range fields {
+	for name, value := range fields {
+		if string(value) == "null" {
+			problems = append(problems, "no value for "+name)
+		}
 		ok := known[name]
 		for _, prefix := range prefixes {
 			ok = ok || strings.HasPrefix(name, prefix)
@@ -176,4 +204,36 @@ func checkFields(in json.RawMessage, required, optional string) (map[string]json
 		return nil, errors.New(strings.Join(problems, ", "))
 	}
 	return fields, nil
+}
+
+// objectFields returns the fields of a JSON object. It fails if a name occurs twice, because
+// the first value would be ignored.
+func objectFields(in json.RawMessage) (map[string]json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(in))
+	if start, err := dec.Token(); err != nil {
+		return nil, err
+	} else if start != json.Delim('{') {
+		return nil, errors.New("not a JSON object")
+	}
+	fields := make(map[string]json.RawMessage)
+	for dec.More() {
+		name, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := fields[name.(string)]; ok {
+			return nil, fmt.Errorf("field %s occurs twice", name)
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, err
+		}
+		fields[name.(string)] = value
+	}
+	return fields, nil
+}
+
+// isEmpty returns whether a JSON value is a string without any data.
+func isEmpty(in json.RawMessage) bool {
+	return string(in) == `""` || string(in) == `"0x"`
 }

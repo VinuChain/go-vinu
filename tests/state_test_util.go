@@ -17,10 +17,13 @@
 package tests
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -160,11 +163,11 @@ func (t *StateTest) Subtests() []StateSubtest {
 // Run executes a specific subtest and verifies the post-state and logs
 func (t *StateTest) Run(subtest StateSubtest, vmconfig vm.Config, snapshotter bool) (*snapshot.Tree, *state.StateDB, error) {
 	post := t.json.Post[subtest.Fork][subtest.Index]
-	snaps, statedb, root, err := t.RunNoVerify(subtest, vmconfig, snapshotter)
-	if _, ok := err.(*invalidTxError); ok && post.ExpectException != "" {
-		// The transaction has to be rejected, and it was before it could be executed.
-		return snaps, statedb, nil
+	wantErr := expectedTxErrors[post.ExpectException]
+	if wantErr == nil && post.ExpectException != "" {
+		return nil, nil, fmt.Errorf("unknown expected error %q", post.ExpectException)
 	}
+	snaps, statedb, root, err := t.RunNoVerify(subtest, vmconfig, snapshotter)
 	rejected, _ := err.(*rejectedTxError)
 	if err != nil && rejected == nil {
 		return snaps, statedb, err
@@ -177,14 +180,31 @@ func (t *StateTest) Run(subtest StateSubtest, vmconfig vm.Config, snapshotter bo
 	if logs := rlpHash(statedb.Logs()); logs != common.Hash(post.Logs) {
 		return snaps, statedb, fmt.Errorf("post state logs hash mismatch: got %x, want %x", logs, post.Logs)
 	}
-	if post.ExpectException != "" && rejected == nil {
-		return snaps, statedb, fmt.Errorf("transaction was accepted, want error %q", post.ExpectException)
+	if rejected == nil {
+		if wantErr != nil {
+			return snaps, statedb, fmt.Errorf("transaction was accepted, want error %q", post.ExpectException)
+		}
+		return snaps, statedb, nil
+	}
+	// Older tests have no txbytes, and don't say that the transaction has to be rejected.
+	if wantErr == nil && len(post.TxBytes) != 0 {
+		return snaps, statedb, fmt.Errorf("transaction was rejected: %v", rejected.error)
+	}
+	if wantErr != nil && !errors.Is(rejected.error, wantErr) {
+		return snaps, statedb, fmt.Errorf("wrong error: got %q, want %q (%s)", rejected.error, wantErr, post.ExpectException)
 	}
 	return snaps, statedb, nil
 }
 
-// invalidTxError says that a transaction can't be decoded or has no valid sender.
-type invalidTxError struct{ error }
+// expectedTxErrors has the names of errors in the tests.
+var expectedTxErrors = map[string]error{
+	"TR_FeeCapLessThanBlocks": core.ErrFeeCapTooLow,
+	"TR_GasLimitReached":      core.ErrGasLimitReached,
+	"TR_IntrinsicGas":         core.ErrIntrinsicGas,
+	"TR_NoFunds":              core.ErrInsufficientFunds,
+	"TR_TipGtFeeCap":          core.ErrTipAboveFeeCap,
+	"TR_TypeNotSupported":     core.ErrTxTypeNotSupported,
+}
 
 // rejectedTxError says that a transaction was not executed.
 type rejectedTxError struct{ error }
@@ -210,38 +230,45 @@ func (t *StateTest) RunNoVerify(subtest StateSubtest, vmconfig vm.Config, snapsh
 		}
 	}
 	post := t.json.Post[subtest.Fork][subtest.Index]
-	msg, err := t.json.Tx.toMessage(post, baseFee)
-	if err != nil {
-		return nil, nil, common.Hash{}, &invalidTxError{err}
-	}
 
 	// Try to recover tx with current signer
+	var (
+		ttx       types.Transaction
+		sender    common.Address
+		rejection error
+	)
 	if len(post.TxBytes) != 0 {
-		var ttx types.Transaction
-		err := ttx.UnmarshalBinary(post.TxBytes)
-		if err != nil {
-			return nil, nil, common.Hash{}, &invalidTxError{err}
-		}
-
-		if _, err := types.Sender(types.LatestSigner(config), &ttx); err != nil {
-			return nil, nil, common.Hash{}, &invalidTxError{err}
+		rejection = ttx.UnmarshalBinary(post.TxBytes)
+		if rejection == nil {
+			sender, rejection = types.Sender(types.LatestSigner(config), &ttx)
 		}
 	}
+	if rejection == nil {
+		// An error here is a fault in the test, and not a rejected transaction.
+		msg, err := t.json.Tx.toMessage(post, baseFee)
+		if err != nil {
+			return snaps, statedb, common.Hash{}, err
+		}
+		if len(post.TxBytes) != 0 {
+			if err := checkSameTx(msg, &ttx, sender, baseFee); err != nil {
+				return snaps, statedb, common.Hash{}, err
+			}
+		}
 
-	// Prepare the EVM.
-	txContext := core.NewEVMTxContext(msg)
-	context := core.NewEVMBlockContext(block.Header(), nil, &t.json.Env.Coinbase)
-	context.GetHash = vmTestBlockHash
-	context.BaseFee = baseFee
-	evm := vm.NewEVM(context, txContext, statedb, config, vmconfig)
+		// Prepare the EVM.
+		txContext := core.NewEVMTxContext(msg)
+		context := core.NewEVMBlockContext(block.Header(), nil, &t.json.Env.Coinbase)
+		context.GetHash = vmTestBlockHash
+		context.BaseFee = baseFee
+		evm := vm.NewEVM(context, txContext, statedb, config, vmconfig)
 
-	// Execute the message.
-	snapshot := statedb.Snapshot()
-	gaspool := new(core.GasPool)
-	gaspool.AddGas(block.GasLimit())
-	_, rejection := core.ApplyMessage(evm, msg, gaspool)
-	if rejection != nil {
-		statedb.RevertToSnapshot(snapshot)
+		// Execute the message.
+		snapshot := statedb.Snapshot()
+		gaspool := new(core.GasPool)
+		gaspool.AddGas(block.GasLimit())
+		if _, rejection = core.ApplyMessage(evm, msg, gaspool); rejection != nil {
+			statedb.RevertToSnapshot(snapshot)
+		}
 	}
 
 	// Commit block
@@ -258,6 +285,34 @@ func (t *StateTest) RunNoVerify(subtest StateSubtest, vmconfig vm.Config, snapsh
 		return snaps, statedb, root, &rejectedTxError{rejection}
 	}
 	return snaps, statedb, root, nil
+}
+
+// checkSameTx fails if the message differs from the signed transaction. Both are made from
+// the same test, so a difference is a fault in the test. Without this check, the message
+// could be rejected for another reason than the transaction.
+func checkSameTx(msg core.Message, tx *types.Transaction, sender common.Address, baseFee *big.Int) error {
+	sameFee := msg.GasPrice().Cmp(tx.GasPrice()) == 0
+	if baseFee != nil {
+		sameFee = msg.GasFeeCap().Cmp(tx.GasFeeCap()) == 0 && msg.GasTipCap().Cmp(tx.GasTipCap()) == 0
+	}
+	for _, field := range []struct {
+		name string
+		same bool
+	}{
+		{"sender", msg.From() == sender},
+		{"to", reflect.DeepEqual(msg.To(), tx.To())},
+		{"nonce", msg.Nonce() == tx.Nonce()},
+		{"value", msg.Value().Cmp(tx.Value()) == 0},
+		{"gasLimit", msg.Gas() == tx.Gas()},
+		{"gas price", sameFee},
+		{"data", bytes.Equal(msg.Data(), tx.Data())},
+		{"accessLists", rlpHash(msg.AccessList()) == rlpHash(tx.AccessList())},
+	} {
+		if !field.same {
+			return fmt.Errorf("transaction and txbytes have a different %s", field.name)
+		}
+	}
+	return nil
 }
 
 func (t *StateTest) gasLimit(subtest StateSubtest) uint64 {
@@ -318,13 +373,13 @@ func (tx *stTransaction) toMessage(ps stPostState, baseFee *big.Int) (core.Messa
 	}
 
 	// Get values specific to this post state.
-	if ps.Indexes.Data > len(tx.Data) {
+	if ps.Indexes.Data >= len(tx.Data) {
 		return nil, fmt.Errorf("tx data index %d out of bounds", ps.Indexes.Data)
 	}
-	if ps.Indexes.Value > len(tx.Value) {
+	if ps.Indexes.Value >= len(tx.Value) {
 		return nil, fmt.Errorf("tx value index %d out of bounds", ps.Indexes.Value)
 	}
-	if ps.Indexes.Gas > len(tx.GasLimit) {
+	if ps.Indexes.Gas >= len(tx.GasLimit) {
 		return nil, fmt.Errorf("tx gas limit index %d out of bounds", ps.Indexes.Gas)
 	}
 	dataHex := tx.Data[ps.Indexes.Data]

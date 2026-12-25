@@ -24,6 +24,10 @@ func TestRLP(t *testing.T) {
 	t.Parallel()
 	tm := new(testMatcher)
 	tm.walk(t, rlpTestDir, func(t *testing.T, name string, test *RLPTest) {
+		// Any damaged value without data would pass as an invalid one.
+		if (test.Out == "" || test.Out == "0x") && name != "invalidRLPTest.json/emptyEncoding" {
+			t.Fatal("empty out")
+		}
 		if err := tm.checkFailure(t, test.Run()); err != nil {
 			t.Error(err)
 		}
