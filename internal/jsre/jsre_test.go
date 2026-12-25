@@ -77,6 +77,21 @@ func TestExec(t *testing.T) {
 	jsre.Stop(false)
 }
 
+// Tests that only one goroutine sets up the runtime. The race detector reports it otherwise.
+func TestNew(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		jsre := New("", os.Stdout)
+		val, err := jsre.Run(`[loadScript, inspect, setTimeout, clearTimeout].every(function(f) { return f instanceof Function })`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !val.ToBoolean() {
+			t.Fatal("a built-in function is missing")
+		}
+		jsre.Stop(false)
+	}
+}
+
 func TestNatto(t *testing.T) {
 	jsre, dir := newWithTestJS(t, `setTimeout(function(){msg = "testMsg"}, 1);`)
 	defer os.RemoveAll(dir)

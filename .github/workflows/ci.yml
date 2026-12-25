@@ -107,9 +107,12 @@ jobs:
       - name: go test -race
         # core/types carries the FeeRefundActive atomic flag (audit H1); rpc
         # carries the batch/concurrency limiter. These are the places where a
-        # data race would be consensus- or DoS-relevant.
+        # data race would be consensus- or DoS-relevant. internal/jsre and
+        # console are the JavaScript console, which starts its own goroutine.
         run: |
           go test -race \
+            ./console \
+            ./internal/jsre \
             ./core/types/... \
             ./core/state/... \
             ./core/vm/... \
