@@ -121,6 +121,8 @@ jobs:
         #     random bloom filter offset, see VinuChain/VinuChain#29
         #   - core/TestChainIndexerWithChildren (unit test job only): cause
         #     unknown, see VinuChain/VinuChain#36
+        #   - rpc/TestServer/revcall2: a callback can be sent before the
+        #     response, see VinuChain/VinuChain#37
         run: |
           go test -race \
             ./core/types/... \
