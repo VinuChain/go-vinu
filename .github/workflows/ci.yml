@@ -99,9 +99,9 @@ jobs:
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     # Runs in parallel with build + vet (see the note on the test job).
     #
-    # Do not move rpc to a job of its own to save time. It makes
-    # TestClientNotificationStorm fail most of the time on AMD EPYC 7763
-    # runners; see VinuChain/VinuChain#35.
+    # Do not move rpc to a job of its own to save time while
+    # VinuChain/VinuChain#35 is open. It makes TestClientNotificationStorm fail
+    # most of the time on AMD EPYC 7763 runners.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -122,14 +122,14 @@ jobs:
         #   - core/state/snapshot
         #     TestDiffLayerExternalInvalidationPartialFlatten: "stale reference
         #     returned account" or "... storage slot", with err <nil>. A real
-        #     bug in the library, not yet fixed. VinuChain/VinuChain#29
+        #     bug in the library; its fix is tracked in VinuChain/VinuChain#29
         #   - rpc/TestServer/revcall2: "wrong line from server", twice, with
-        #     the response and the callback swapped. A real bug in the library,
-        #     not yet fixed. VinuChain/VinuChain#37
+        #     the response and the callback swapped. A real bug in the library;
+        #     its fix is tracked in VinuChain/VinuChain#37
         #   - core/TestChainIndexerWithChildren: "Canonical section count
-        #     mismatch", one section fewer than wanted. A real bug in the
-        #     library, not yet fixed. Unit test job only: this package has never
-        #     run under the race detector in CI. VinuChain/VinuChain#36
+        #     mismatch", one section fewer than wanted. Unit test job only: the
+        #     race job does not run this package. A real bug in the library; its
+        #     fix is tracked in VinuChain/VinuChain#36
         run: |
           go test -race \
             ./core/types/... \

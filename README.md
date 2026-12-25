@@ -88,7 +88,7 @@ now uses plain `go build`/`go test`/`go vet`.)
 ## Testing
 
 ```shell
-make test-fork   # CI-gated fork/consensus packages (recommended)
+make test-fork   # fork/consensus packages (recommended)
 make test        # full module suite (some upstream-inherited packages may fail)
 ```
 
