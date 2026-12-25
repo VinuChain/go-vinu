@@ -108,15 +108,6 @@ jobs:
         # core/types carries the FeeRefundActive atomic flag (audit H1); rpc
         # carries the batch/concurrency limiter. These are the places where a
         # data race would be consensus- or DoS-relevant.
-        #
-        # Known-flaky tests, here and in the unit test job. Re-run only if the
-        # failure shows exactly the message below, and add a link to the failed
-        # run to the issue first. Any other message from these tests, or any
-        # data race report, is a real regression.
-        #   - core/TestChainIndexerWithChildren: "Canonical section count
-        #     mismatch", one section fewer than wanted. Unit test job only: the
-        #     race job does not run this package. A real bug in the library; its
-        #     fix is tracked in VinuChain/VinuChain#36
         run: |
           go test -race \
             ./core/types/... \
