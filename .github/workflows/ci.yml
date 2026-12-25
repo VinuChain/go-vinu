@@ -127,8 +127,6 @@ jobs:
         #     random bloom filter offset, see VinuChain/VinuChain#29
         #   - core/TestChainIndexerWithChildren (unit test job only): cause
         #     unknown, see VinuChain/VinuChain#36
-        #   - rpc/TestServer: failed once, cause unknown, see
-        #     VinuChain/VinuChain#37
         env:
           PACKAGES: ${{ matrix.shard.packages }}
         # $PACKAGES is deliberately unquoted: it holds several patterns.
