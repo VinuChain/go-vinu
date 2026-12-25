@@ -511,6 +511,11 @@ func dumpState(ctx *cli.Context) error {
 			for stIt.Next() {
 				da.Storage[stIt.Hash()] = common.Bytes2Hex(stIt.Slot())
 			}
+			err = stIt.Error()
+			stIt.Release()
+			if err != nil {
+				return err
+			}
 		}
 		enc.Encode(da)
 		accounts++
@@ -522,6 +527,9 @@ func dumpState(ctx *cli.Context) error {
 		if conf.Max > 0 && accounts >= conf.Max {
 			break
 		}
+	}
+	if err := accIt.Error(); err != nil {
+		return err
 	}
 	log.Info("Snapshot dumping complete", "accounts", accounts,
 		"elapsed", common.PrettyDuration(time.Since(start)))

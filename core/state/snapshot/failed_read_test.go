@@ -46,21 +46,58 @@ type brokenDB struct {
 	broken   bool
 	prefix   []byte
 	failures atomic.Int64
+
+	key           []byte // reading it fails as often as set in keyFailures
+	keyFailures   atomic.Int64
+	writeFailures atomic.Int64 // failures to write a batch with the generator's progress
+}
+
+// fails takes one failure off the counter, which has no end if it is negative.
+func fails(left *atomic.Int64) bool {
+	if left.Load() > 0 {
+		left.Add(-1)
+		return true
+	}
+	return left.Load() < 0
 }
 
 func (db *brokenDB) Get(key []byte) ([]byte, error) {
-	if db.broken {
+	if db.broken || (bytes.Equal(key, db.key) && fails(&db.keyFailures)) {
 		return nil, errBroken
 	}
 	return db.KeyValueStore.Get(key)
 }
 
+func (db *brokenDB) NewBatch() ethdb.Batch {
+	return &brokenBatch{Batch: db.KeyValueStore.NewBatch(), db: db}
+}
+
+type brokenBatch struct {
+	ethdb.Batch
+	db       *brokenDB
+	progress bool // whether it holds the generator's progress
+}
+
+func (b *brokenBatch) Put(key, value []byte) error {
+	b.progress = b.progress || string(key) == "SnapshotGenerator"
+	return b.Batch.Put(key, value)
+}
+
+func (b *brokenBatch) Write() error {
+	if b.progress && fails(&b.db.writeFailures) {
+		return errBroken
+	}
+	return b.Batch.Write()
+}
+
+func (b *brokenBatch) Reset() {
+	b.progress = false
+	b.Batch.Reset()
+}
+
 func (db *brokenDB) NewIterator(prefix, start []byte) ethdb.Iterator {
 	it := db.KeyValueStore.NewIterator(prefix, start)
-	if left := db.failures.Load(); left != 0 && bytes.HasPrefix(prefix, db.prefix) {
-		if left > 0 {
-			db.failures.Add(-1)
-		}
+	if bytes.HasPrefix(prefix, db.prefix) && fails(&db.failures) {
 		return &brokenIterator{it}
 	}
 	return it
@@ -136,9 +173,9 @@ func TestFailedGeneratorReads(t *testing.T) {
 	}
 }
 
-// Tests how a whole snapshot generation reacts to failed reads: it tries again a few
-// times, then pauses with a message, and completes once the reads work.
-func TestGenerateWithFailedReads(t *testing.T) {
+// captureLogs collects the warnings and errors that are logged until the test ends. The
+// returned function counts those logged so far that start with msg.
+func captureLogs(t *testing.T) (<-chan string, func(msg string) int) {
 	logs := make(chan string, 100)
 	old := log.Root().GetHandler()
 	log.Root().SetHandler(log.FuncHandler(func(r *log.Record) error {
@@ -150,10 +187,9 @@ func TestGenerateWithFailedReads(t *testing.T) {
 		}
 		return nil
 	}))
-	defer log.Root().SetHandler(old)
+	t.Cleanup(func() { log.Root().SetHandler(old) })
 
-	// count returns how often the message was logged so far
-	count := func(msg string) (n int) {
+	return logs, func(msg string) (n int) {
 		for {
 			select {
 			case have := <-logs:
@@ -165,6 +201,12 @@ func TestGenerateWithFailedReads(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Tests how a whole snapshot generation reacts to failed reads: it tries again a few
+// times, then pauses with a message, and completes once the reads work.
+func TestGenerateWithFailedReads(t *testing.T) {
+	logs, count := captureLogs(t)
 	for _, prefix := range [][]byte{rawdb.SnapshotAccountPrefix, rawdb.SnapshotStoragePrefix} {
 		// setup returns an unfinished layer whose old entries differ from the trie
 		setup := func(failures int64) (*brokenDB, *diskLayer) {
@@ -266,6 +308,86 @@ func TestGenerateWithFailedReads(t *testing.T) {
 			t.Errorf("prefix %s: aborted generation counts as finished", prefix)
 		}
 		count("")
+	}
+}
+
+// Tests that a snapshot is also generated if the root of a trie can't be read, or the
+// last batch can't be written, for a short time. If that lasts, the generator pauses.
+func TestGenerateWithFailedRootsAndWrites(t *testing.T) {
+	logs, count := captureLogs(t)
+
+	setup := func() (*brokenDB, *diskLayer, common.Hash) {
+		db := &brokenDB{KeyValueStore: memorydb.New()}
+		triedb := trie.NewDatabase(db)
+		storage := getStorageTrie(3, triedb)
+		accounts, _ := trie.NewSecure(common.Hash{}, triedb)
+		blob, _ := rlp.EncodeToBytes(&Account{Balance: big.NewInt(1), Root: storage.Hash().Bytes(), CodeHash: emptyCode[:]})
+		accounts.Update([]byte("acc-1"), blob)
+		root, _ := accounts.Commit(nil)
+		triedb.Commit(storage.Hash(), false, nil)
+		triedb.Commit(root, false, nil)
+
+		return db, &diskLayer{
+			diskdb:     db,
+			triedb:     trie.NewDatabase(db),
+			root:       root,
+			cache:      fastcache.New(500 * 1024),
+			genMarker:  []byte{},
+			genPending: make(chan struct{}),
+			genAbort:   make(chan chan *generatorStats, 1),
+		}, storage.Hash()
+	}
+	for name, breakDB := range map[string]func(db *brokenDB, root, storage common.Hash, failures int64){
+		"account root": func(db *brokenDB, root, storage common.Hash, failures int64) {
+			db.key = root.Bytes()
+			db.keyFailures.Store(failures)
+		},
+		"storage root": func(db *brokenDB, root, storage common.Hash, failures int64) {
+			db.key = storage.Bytes()
+			db.keyFailures.Store(failures)
+		},
+		"last write": func(db *brokenDB, root, storage common.Hash, failures int64) {
+			db.writeFailures.Store(failures)
+		},
+	} {
+		// A short failure is retried
+		db, dl, storage := setup()
+		breakDB(db, dl.root, storage, 1)
+		go dl.generateWithRetries(&generatorStats{start: time.Now()}, 1, time.Millisecond)
+		select {
+		case <-dl.genPending:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: generation did not finish", name)
+		}
+		checkSnapRoot(t, dl, dl.root)
+		stopGenerator(dl)
+		if n := count("Snapshot generation failed, retrying"); n != 1 {
+			t.Errorf("%s: %d retries, want 1", name, n)
+		}
+		// A lasting failure pauses the generation, and says so
+		db, dl, storage = setup()
+		breakDB(db, dl.root, storage, -1)
+		go dl.generateWithRetries(&generatorStats{start: time.Now()}, 0, 0)
+		select {
+		case msg := <-logs:
+			if !strings.HasPrefix(msg, "Snapshot generation paused") {
+				t.Errorf("%s: logged %q", name, msg)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: generation did not pause", name)
+		}
+		if stats := stopGenerator(dl); stats == nil || stats.accounts != 0 || stats.slots != 0 {
+			t.Errorf("%s: statistics of the paused generation: %+v", name, stats)
+		}
+	}
+	// If the progress can't be saved for an abort, the statistics don't count it
+	db, dl, _ := setup()
+	db.writeFailures.Store(-1)
+	abort := make(chan *generatorStats, 1)
+	dl.genAbort <- abort
+	dl.generateWithRetries(&generatorStats{start: time.Now()}, 1, time.Hour)
+	if stats := <-abort; stats == nil || stats.accounts != 0 || stats.slots != 0 {
+		t.Errorf("statistics of the aborted generation: %+v", stats)
 	}
 }
 

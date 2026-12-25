@@ -278,7 +278,12 @@ func handleMessage(backend Backend, peer *Peer) error {
 				break
 			}
 		}
+		err = it.Error()
 		it.Release()
+		if err != nil {
+			log.Warn("Failed to iterate accounts", "root", req.Root, "origin", req.Origin, "err", err)
+			return p2p.Send(peer.rw, AccountRangeMsg, &AccountRangePacket{ID: req.ID})
+		}
 
 		// Generate the Merkle proofs for the first and last account
 		proof := light.NewNodeSet()
@@ -399,8 +404,13 @@ func handleMessage(backend Backend, peer *Peer) error {
 					break
 				}
 			}
-			slots = append(slots, storage)
+			err = it.Error()
 			it.Release()
+			if err != nil {
+				log.Warn("Failed to iterate storage", "root", req.Root, "account", account, "origin", origin, "err", err)
+				return p2p.Send(peer.rw, StorageRangesMsg, &StorageRangesPacket{ID: req.ID})
+			}
+			slots = append(slots, storage)
 
 			// Generate the Merkle proofs for the first and last storage slot, but
 			// only if the response was capped. If the entire storage trie included

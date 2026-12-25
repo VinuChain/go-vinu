@@ -333,7 +333,7 @@ func (dl *diskLayer) proveRange(stats *generatorStats, root common.Hash, prefix 
 	// Snap state is chunked, generate edge proofs for verification.
 	tr, err := trie.New(root, dl.triedb)
 	if err != nil {
-		stats.Log("Trie missing, state snapshotting paused", dl.root, dl.genMarker)
+		stats.Log("Trie missing", dl.root, dl.genMarker)
 		return nil, errMissingTrie
 	}
 	// Firstly find out the key of last iterated element.
@@ -454,7 +454,7 @@ func (dl *diskLayer) generateRange(root common.Hash, prefix []byte, kind string,
 	if tr == nil {
 		tr, err = trie.New(root, dl.triedb)
 		if err != nil {
-			stats.Log("Trie missing, state snapshotting paused", dl.root, dl.genMarker)
+			stats.Log("Trie missing", dl.root, dl.genMarker)
 			return false, nil, errMissingTrie
 		}
 	}
@@ -723,31 +723,34 @@ func (dl *diskLayer) generateWithRetries(stats *generatorStats, retries int, del
 		return nil
 	}
 
+	// stop answers an abort signal that was already received. After an internal error,
+	// it tries again, and without any retries left it waits for the signal.
+	stop := func(err error) {
+		*stats = saved
+		if abort == nil {
+			if retries > 0 {
+				log.Warn("Snapshot generation failed, retrying", "root", dl.root, "retries", retries, "delay", delay, "err", err)
+				timer := time.NewTimer(delay)
+				defer timer.Stop()
+				select {
+				case abort = <-dl.genAbort:
+				case <-timer.C:
+					dl.generateWithRetries(stats, retries-1, 2*delay)
+					return
+				}
+			} else {
+				log.Error("Snapshot generation paused, restart to resume", "root", dl.root, "err", err)
+				abort = <-dl.genAbort
+			}
+		}
+		abort <- stats
+	}
 	// Global loop for regerating the entire state trie + all layered storage tries.
 	for {
 		exhausted, last, err := dl.generateRange(dl.root, rawdb.SnapshotAccountPrefix, "account", accOrigin, accountRange, stats, onAccount, FullAccountRLP)
 		// The procedure it aborted, either by external signal or internal error
 		if err != nil {
-			if abort == nil { // aborted by internal error, retry or wait the signal
-				*stats = saved
-				if err != errMissingTrie {
-					if retries > 0 {
-						log.Warn("Snapshot generation failed, retrying", "root", dl.root, "retries", retries, "delay", delay, "err", err)
-						timer := time.NewTimer(delay)
-						select {
-						case abort = <-dl.genAbort:
-							timer.Stop()
-							abort <- stats
-						case <-timer.C:
-							dl.generateWithRetries(stats, retries-1, 2*delay)
-						}
-						return
-					}
-					log.Error("Snapshot generation paused, restart to resume", "root", dl.root, "err", err)
-				}
-				abort = <-dl.genAbort
-			}
-			abort <- stats
+			stop(err)
 			return
 		}
 		// Abort the procedure if the entire snapshot is generated
@@ -764,10 +767,7 @@ func (dl *diskLayer) generateWithRetries(stats *generatorStats, retries int, del
 	// generator anyway to mark the snapshot is complete.
 	journalProgress(batch, nil, stats)
 	if err := batch.Write(); err != nil {
-		log.Error("Failed to flush batch", "err", err)
-
-		abort = <-dl.genAbort
-		abort <- stats
+		stop(err)
 		return
 	}
 	batch.Reset()
