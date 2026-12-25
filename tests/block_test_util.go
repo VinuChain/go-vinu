@@ -37,6 +37,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
+	"github.com/ethereum/go-ethereum/trie"
 )
 
 // A BlockTest checks handling of entire blocks.
@@ -132,6 +133,7 @@ func (t *BlockTest) Run(snapshotter bool) error {
 		return err
 	}
 	defer chain.Stop()
+	chain.SetValidator(&ethereumValidator{chain.Validator()})
 
 	validBlocks, err := t.insertBlocks(chain)
 	if err != nil {
@@ -155,6 +157,40 @@ func (t *BlockTest) Run(snapshotter bool) error {
 		}
 	}
 	return t.validateImportedHeaders(chain, validBlocks)
+}
+
+// ethereumValidator checks the receipt root of a block as Ethereum computes it.
+// VinuChain receipts have an extra FeeRefund field, so their own root never matches
+// the test data once a block has a transaction. Everything else, including the state
+// root, is left to the chain's own validator.
+type ethereumValidator struct {
+	core.Validator
+}
+
+func (v *ethereumValidator) ValidateState(block *types.Block, statedb *state.StateDB, receipts types.Receipts, usedGas uint64) error {
+	header := block.Header()
+	if root := types.DeriveSha(ethereumReceipts(receipts), trie.NewStackTrie(nil)); root != header.ReceiptHash {
+		return fmt.Errorf("invalid Ethereum receipt root hash (remote: %x local: %x)", header.ReceiptHash, root)
+	}
+	header.ReceiptHash = types.DeriveSha(receipts, trie.NewStackTrie(nil))
+	return v.Validator.ValidateState(block.WithSeal(header), statedb, receipts, usedGas)
+}
+
+// ethereumReceipts encodes receipts without VinuChain's FeeRefund field.
+type ethereumReceipts types.Receipts
+
+func (rs ethereumReceipts) Len() int { return len(rs) }
+
+func (rs ethereumReceipts) EncodeIndex(i int, w *bytes.Buffer) {
+	r := rs[i]
+	status := r.PostState
+	if len(status) == 0 && r.Status == types.ReceiptStatusSuccessful {
+		status = []byte{1}
+	}
+	if r.Type != types.LegacyTxType {
+		w.WriteByte(r.Type)
+	}
+	rlp.Encode(w, []interface{}{status, r.CumulativeGasUsed, r.Bloom, r.Logs})
 }
 
 func (t *BlockTest) genesis(config *params.ChainConfig) *core.Genesis {

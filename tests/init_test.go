@@ -41,6 +41,9 @@ var (
 	transactionTestDir = filepath.Join(baseDir, "TransactionTests")
 	rlpTestDir         = filepath.Join(baseDir, "RLPTests")
 	difficultyTestDir  = filepath.Join(baseDir, "BasicTests")
+
+	// CI sets this, so that missing test data is a failure instead of a skipped test.
+	requireTestData = os.Getenv("REQUIRE_TESTDATA") != ""
 )
 
 func readJSON(reader io.Reader, value interface{}) error {
@@ -191,9 +194,13 @@ func (tm *testMatcher) walk(t *testing.T, dir string, runTest interface{}) {
 	// Walk the directory.
 	dirinfo, err := os.Stat(dir)
 	if os.IsNotExist(err) || !dirinfo.IsDir() {
+		if requireTestData {
+			t.Fatalf("no test files in %s", dir)
+		}
 		fmt.Fprintf(os.Stderr, "can't find test files in %s, did you clone the tests submodule?\n", dir)
 		t.Skip("missing test files")
 	}
+	found := false
 	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		name := filepath.ToSlash(strings.TrimPrefix(path, dir+string(filepath.Separator)))
 		if info.IsDir() {
@@ -203,12 +210,16 @@ func (tm *testMatcher) walk(t *testing.T, dir string, runTest interface{}) {
 			return nil
 		}
 		if filepath.Ext(path) == ".json" {
+			found = true
 			t.Run(name, func(t *testing.T) { tm.runTestFile(t, path, name, runTest) })
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if requireTestData && !found {
+		t.Fatalf("no test files in %s", dir)
 	}
 }
 
