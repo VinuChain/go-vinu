@@ -36,6 +36,7 @@ import (
 var (
 	baseDir            = filepath.Join(".", "testdata")
 	blockTestDir       = filepath.Join(baseDir, "BlockchainTests")
+	legacyBlockTestDir = filepath.Join(baseDir, "LegacyTests", "Constantinople", "BlockchainTests")
 	stateTestDir       = filepath.Join(baseDir, "GeneralStateTests")
 	legacyStateTestDir = filepath.Join(baseDir, "LegacyTests", "Constantinople", "GeneralStateTests")
 	transactionTestDir = filepath.Join(baseDir, "TransactionTests")
@@ -93,7 +94,7 @@ func findLine(data []byte, offset int64) (line int) {
 type testMatcher struct {
 	configpat      []testConfig
 	failpat        []testFailure
-	skiploadpat    []*regexp.Regexp
+	skiploadpat    []testSkip
 	slowpat        []*regexp.Regexp
 	runonlylistpat *regexp.Regexp
 }
@@ -101,6 +102,11 @@ type testMatcher struct {
 type testConfig struct {
 	p      *regexp.Regexp
 	config params.ChainConfig
+}
+
+type testSkip struct {
+	p      *regexp.Regexp
+	reason string
 }
 
 type testFailure struct {
@@ -114,8 +120,11 @@ func (tm *testMatcher) slow(pattern string) {
 }
 
 // skipLoad skips JSON loading of tests matching the pattern.
-func (tm *testMatcher) skipLoad(pattern string) {
-	tm.skiploadpat = append(tm.skiploadpat, regexp.MustCompile(pattern))
+func (tm *testMatcher) skipLoad(pattern string, reason string) {
+	if reason == "" {
+		panic("empty skip reason")
+	}
+	tm.skiploadpat = append(tm.skiploadpat, testSkip{regexp.MustCompile(pattern), reason})
 }
 
 // fails adds an expected failure for tests matching the pattern.
@@ -148,9 +157,9 @@ func (tm *testMatcher) findSkip(name string) (reason string, skipload bool) {
 			}
 		}
 	}
-	for _, re := range tm.skiploadpat {
-		if re.MatchString(name) {
-			return "skipped by skipLoad", true
+	for _, skip := range tm.skiploadpat {
+		if skip.p.MatchString(name) {
+			return skip.reason, true
 		}
 	}
 	return "", false
@@ -204,7 +213,9 @@ func (tm *testMatcher) walk(t *testing.T, dir string, runTest interface{}) {
 	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		name := filepath.ToSlash(strings.TrimPrefix(path, dir+string(filepath.Separator)))
 		if info.IsDir() {
-			if _, skipload := tm.findSkip(name + "/"); skipload {
+			if reason, skipload := tm.findSkip(name + "/"); skipload {
+				// Show the folder in the results, so that it can't be missed.
+				t.Run(name, func(t *testing.T) { t.Skipf("%d files: %s", countTestFiles(path), reason) })
 				return filepath.SkipDir
 			}
 			return nil
@@ -221,6 +232,17 @@ func (tm *testMatcher) walk(t *testing.T, dir string, runTest interface{}) {
 	if requireTestData && !found {
 		t.Fatalf("no test files in %s", dir)
 	}
+}
+
+// countTestFiles returns the number of test files in a directory and its subdirectories.
+func countTestFiles(dir string) (n int) {
+	filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if err == nil && !info.IsDir() && filepath.Ext(path) == ".json" {
+			n++
+		}
+		return nil
+	})
+	return n
 }
 
 func (tm *testMatcher) runTestFile(t *testing.T, path, name string, runTest interface{}) {

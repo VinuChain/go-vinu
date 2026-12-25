@@ -159,11 +159,16 @@ func (t *StateTest) Subtests() []StateSubtest {
 
 // Run executes a specific subtest and verifies the post-state and logs
 func (t *StateTest) Run(subtest StateSubtest, vmconfig vm.Config, snapshotter bool) (*snapshot.Tree, *state.StateDB, error) {
+	post := t.json.Post[subtest.Fork][subtest.Index]
 	snaps, statedb, root, err := t.RunNoVerify(subtest, vmconfig, snapshotter)
-	if err != nil {
+	if _, ok := err.(*invalidTxError); ok && post.ExpectException != "" {
+		// The transaction has to be rejected, and it was before it could be executed.
+		return snaps, statedb, nil
+	}
+	rejected, _ := err.(*rejectedTxError)
+	if err != nil && rejected == nil {
 		return snaps, statedb, err
 	}
-	post := t.json.Post[subtest.Fork][subtest.Index]
 	// N.B: We need to do this in a two-step process, because the first Commit takes care
 	// of suicides, and we need to touch the coinbase _after_ it has potentially suicided.
 	if root != common.Hash(post.Root) {
@@ -172,10 +177,20 @@ func (t *StateTest) Run(subtest StateSubtest, vmconfig vm.Config, snapshotter bo
 	if logs := rlpHash(statedb.Logs()); logs != common.Hash(post.Logs) {
 		return snaps, statedb, fmt.Errorf("post state logs hash mismatch: got %x, want %x", logs, post.Logs)
 	}
+	if post.ExpectException != "" && rejected == nil {
+		return snaps, statedb, fmt.Errorf("transaction was accepted, want error %q", post.ExpectException)
+	}
 	return snaps, statedb, nil
 }
 
-// RunNoVerify runs a specific subtest and returns the statedb and post-state root
+// invalidTxError says that a transaction can't be decoded or has no valid sender.
+type invalidTxError struct{ error }
+
+// rejectedTxError says that a transaction was not executed.
+type rejectedTxError struct{ error }
+
+// RunNoVerify runs a specific subtest and returns the statedb and post-state root. They
+// are valid even if the transaction was rejected, which gives a *rejectedTxError.
 func (t *StateTest) RunNoVerify(subtest StateSubtest, vmconfig vm.Config, snapshotter bool) (*snapshot.Tree, *state.StateDB, common.Hash, error) {
 	config, eips, err := GetChainConfig(subtest.Fork)
 	if err != nil {
@@ -197,7 +212,7 @@ func (t *StateTest) RunNoVerify(subtest StateSubtest, vmconfig vm.Config, snapsh
 	post := t.json.Post[subtest.Fork][subtest.Index]
 	msg, err := t.json.Tx.toMessage(post, baseFee)
 	if err != nil {
-		return nil, nil, common.Hash{}, err
+		return nil, nil, common.Hash{}, &invalidTxError{err}
 	}
 
 	// Try to recover tx with current signer
@@ -205,11 +220,11 @@ func (t *StateTest) RunNoVerify(subtest StateSubtest, vmconfig vm.Config, snapsh
 		var ttx types.Transaction
 		err := ttx.UnmarshalBinary(post.TxBytes)
 		if err != nil {
-			return nil, nil, common.Hash{}, err
+			return nil, nil, common.Hash{}, &invalidTxError{err}
 		}
 
 		if _, err := types.Sender(types.LatestSigner(config), &ttx); err != nil {
-			return nil, nil, common.Hash{}, err
+			return nil, nil, common.Hash{}, &invalidTxError{err}
 		}
 	}
 
@@ -224,7 +239,8 @@ func (t *StateTest) RunNoVerify(subtest StateSubtest, vmconfig vm.Config, snapsh
 	snapshot := statedb.Snapshot()
 	gaspool := new(core.GasPool)
 	gaspool.AddGas(block.GasLimit())
-	if _, err := core.ApplyMessage(evm, msg, gaspool); err != nil {
+	_, rejection := core.ApplyMessage(evm, msg, gaspool)
+	if rejection != nil {
 		statedb.RevertToSnapshot(snapshot)
 	}
 
@@ -238,6 +254,9 @@ func (t *StateTest) RunNoVerify(subtest StateSubtest, vmconfig vm.Config, snapsh
 	statedb.AddBalance(block.Coinbase(), new(big.Int))
 	// And _now_ get the state root
 	root := statedb.IntermediateRoot(config.IsEIP158(block.Number()))
+	if rejection != nil {
+		return snaps, statedb, root, &rejectedTxError{rejection}
+	}
 	return snaps, statedb, root, nil
 }
 

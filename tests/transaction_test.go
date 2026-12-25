@@ -26,25 +26,24 @@ func TestTransaction(t *testing.T) {
 	t.Parallel()
 
 	txt := new(testMatcher)
-	// These can't be parsed, invalid hex in RLP
-	txt.skipLoad("^ttWrongRLP/.*")
+	txt.skipLoad(`^ttWrongRLP/(TRANSCT__WrongCharAtRLP_\d|RLPWrongData|RLPWrongAddress)\.json`, "invalid hex in the RLP, so the file can't be read")
 	// We don't allow more than uint64 in gas amount
 	// This is a pseudo-consensus vulnerability, but not in practice
 	// because of the gas limit
-	txt.skipLoad("^ttGasLimit/TransactionWithGasLimitxPriceOverflow.json")
+	txt.skipLoad("^ttGasLimit/TransactionWithGasLimitxPriceOverflow.json", "gas limit above uint64")
 	// We _do_ allow more than uint64 in gas price, as opposed to the tests
 	// This is also not a concern, as long as tx.Cost() uses big.Int for
 	// calculating the final cozt
-	txt.skipLoad(".*TransactionWithGasPriceOverflow.*")
+	txt.skipLoad(".*TransactionWithGasPriceOverflow.*", "geth allows gas prices above uint64")
 
 	// The nonce is too large for uint64. Not a concern, it means geth won't
 	// accept transactions at a certain point in the distant future
-	txt.skipLoad("^ttNonce/TransactionWithHighNonce256.json")
+	txt.skipLoad("^ttNonce/TransactionWithHighNonce256.json", "nonce above uint64")
 
 	// The value is larger than uint64, which according to the test is invalid.
 	// Geth accepts it, which is not a consensus issue since we use big.Int's
 	// internally to calculate the cost
-	txt.skipLoad("^ttValue/TransactionWithHighValueOverflow.json")
+	txt.skipLoad("^ttValue/TransactionWithHighValueOverflow.json", "geth allows values above uint64")
 	txt.walk(t, transactionTestDir, func(t *testing.T, name string, test *TransactionTest) {
 		cfg := params.MainnetChainConfig
 		if err := txt.checkFailure(t, test.Run(cfg)); err != nil {

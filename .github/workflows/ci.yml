@@ -15,6 +15,9 @@ name: CI
 # in `test` / `race` below is the documented allow-list. If an upstream-inherited
 # package is added later and is found to be broken, scope it out here with a
 # comment rather than letting red become normal.
+#
+# The `ethereum` job runs the official Ethereum tests (./tests), which that list doesn't
+# cover. Everything it skips is a skipped test with its reason in the Go code.
 
 on:
   push:
@@ -92,13 +95,18 @@ jobs:
             TestDecodeResponseListLimits TestDecodeTrieNodePathsLimits
 
   ethereum:
-    name: Ethereum state tests
+    name: Ethereum tests (${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
-      group: ci-ethereum-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+      group: ci-ethereum-${{ matrix.part }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    # Runs in parallel with build + vet (see the note on the test job).
+    # Runs in parallel with build + vet (see the note on the test job). Split into
+    # parts because all of ./tests takes more than 6 minutes on one runner.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [state, blocks, legacy blocks]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -111,7 +119,17 @@ jobs:
       - name: go test (Ethereum's official tests, Frontier to London)
         env:
           REQUIRE_TESTDATA: 1
-        run: go test ./tests
+          PART: ${{ matrix.part }}
+        shell: bash # with pipefail
+        # Hide the passed subtests (about 200,000 lines), but show everything skipped.
+        run: |
+          case "$PART" in
+            # Everything that the other parts don't run, so no test can be forgotten.
+            state) go test -v ./tests -skip '^(TestBlockchain|TestLegacyBlockchain)$' ;;
+            blocks) bash .github/scripts/go-test-named.sh ./tests -- TestBlockchain ;;
+            "legacy blocks") bash .github/scripts/go-test-named.sh ./tests -- TestLegacyBlockchain ;;
+            *) echo "unknown part: $PART"; exit 1 ;;
+          esac | grep -vE '^=== |^ +--- PASS'
 
   race:
     name: race detector (concurrency-sensitive packages)

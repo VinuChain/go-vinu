@@ -42,18 +42,16 @@ func TestDifficulty(t *testing.T) {
 	t.Parallel()
 
 	dt := new(testMatcher)
-	// Not difficulty-tests
-	dt.skipLoad("hexencodetest.*")
-	dt.skipLoad("crypto.*")
-	dt.skipLoad("blockgenesistest\\.json")
-	dt.skipLoad("genesishashestest\\.json")
-	dt.skipLoad("keyaddrtest\\.json")
-	dt.skipLoad("txtest\\.json")
+	dt.skipLoad("hexencodetest.*", "not a difficulty test")
+	dt.skipLoad("crypto.*", "not a difficulty test")
+	dt.skipLoad("blockgenesistest\\.json", "not a difficulty test")
+	dt.skipLoad("genesishashestest\\.json", "not a difficulty test")
+	dt.skipLoad("keyaddrtest\\.json", "not a difficulty test")
+	dt.skipLoad("txtest\\.json", "not a difficulty test")
 
-	// files are 2 years old, contains strange values
-	dt.skipLoad("difficultyCustomHomestead\\.json")
-	dt.skipLoad("difficultyMorden\\.json")
-	dt.skipLoad("difficultyOlimpic\\.json")
+	dt.skipLoad("difficultyCustomHomestead\\.json", "old file with strange values")
+	dt.skipLoad("difficultyMorden\\.json", "old file with strange values")
+	dt.skipLoad("difficultyOlimpic\\.json", "old file with strange values")
 
 	dt.config("Ropsten", *params.RopstenChainConfig)
 	dt.config("Morden", *params.RopstenChainConfig)
