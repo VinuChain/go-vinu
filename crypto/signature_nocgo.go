@@ -90,9 +90,9 @@ func Sign(hash []byte, prv *ecdsa.PrivateKey) ([]byte, error) {
 	if prv.Curve != S256() {
 		return nil, fmt.Errorf("private key curve is not secp256k1")
 	}
-	// ecdsa.PrivateKey -> btcec.PrivateKey
+	// ecdsa.PrivateKey -> btcec.PrivateKey. SetByteSlice only uses the first 32 bytes.
 	var priv btcec.PrivateKey
-	if overflow := priv.Key.SetByteSlice(prv.D.Bytes()); overflow || priv.Key.IsZero() {
+	if overflow := priv.Key.SetByteSlice(prv.D.Bytes()); overflow || priv.Key.IsZero() || prv.D.BitLen() > 256 {
 		return nil, fmt.Errorf("invalid private key")
 	}
 	defer priv.Zero()
@@ -167,7 +167,8 @@ type btCurve struct {
 }
 
 // IsOnCurve returns whether the point is on the curve. As in the build with cgo, its
-// coordinates have to be in the range [0, P). btcec only looks at the value modulo P.
+// coordinates have to be in the range [0, P). btcec ignores the sign, only uses the first
+// 32 bytes and reduces them modulo P.
 func (curve btCurve) IsOnCurve(x, y *big.Int) bool {
 	p := curve.Params().P
 	if x == nil || y == nil || x.Sign() < 0 || y.Sign() < 0 || x.Cmp(p) >= 0 || y.Cmp(p) >= 0 {
@@ -176,10 +177,21 @@ func (curve btCurve) IsOnCurve(x, y *big.Int) bool {
 	return curve.KoblitzCurve.IsOnCurve(x, y)
 }
 
-// ScalarMult returns nil if the point is not on the curve, as in the build with cgo.
+// ScalarMult returns nil if the point is not on the curve, or if the scalar is not in the
+// range [1, N). It panics if the scalar has more than 32 bytes. This is what the build
+// with cgo does.
 func (curve btCurve) ScalarMult(x, y *big.Int, scalar []byte) (*big.Int, *big.Int) {
-	if !curve.IsOnCurve(x, y) {
+	if len(scalar) > 32 {
+		panic("can't handle scalars > 256 bits")
+	}
+	var k btcec.ModNScalar
+	if overflow := k.SetByteSlice(scalar); overflow || k.IsZero() || !curve.IsOnCurve(x, y) {
 		return nil, nil
 	}
 	return curve.KoblitzCurve.ScalarMult(x, y, scalar)
+}
+
+// ScalarBaseMult has the same rules for the scalar as ScalarMult.
+func (curve btCurve) ScalarBaseMult(scalar []byte) (*big.Int, *big.Int) {
+	return curve.ScalarMult(curve.Params().Gx, curve.Params().Gy, scalar)
 }

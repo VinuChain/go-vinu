@@ -108,12 +108,96 @@ func TestCurveCoordinates(t *testing.T) {
 		t.Fatal("generator is not on the curve")
 	}
 	add, neg := func(a *big.Int) *big.Int { return new(big.Int).Add(a, p) }, func(a *big.Int) *big.Int { return new(big.Int).Neg(a) }
-	for _, point := range [][2]*big.Int{{add(x), y}, {x, add(y)}, {neg(x), y}, {x, neg(y)}, {nil, y}, {x, nil}} {
+
+	// Points with x = 1 and y = 1. These coordinates still have 256 bits after adding P.
+	one := big.NewInt(1)
+	y1 := math.MustParseBig256("0x4218f20ae6c646b363db68605822fb14264ca8d2587fdd6fbc750d587e76a7ee")
+	x1 := math.MustParseBig256("0x1fe1e5ef3fceb5c135ab7741333ce5a6e80d68167653f6b2b24bcbcfaaaff507")
+	if !curve.IsOnCurve(one, y1) || !curve.IsOnCurve(x1, one) {
+		t.Fatal("point with x = 1 or y = 1 is not on the curve")
+	}
+	for _, point := range [][2]*big.Int{
+		{add(x), y}, {x, add(y)}, {neg(x), y}, {x, neg(y)}, {nil, y}, {x, nil},
+		{add(one), y1}, {x1, add(one)},
+	} {
 		if curve.IsOnCurve(point[0], point[1]) {
 			t.Errorf("point %v is on the curve", point)
 		}
 		if x, y := curve.ScalarMult(point[0], point[1], []byte{1}); x != nil || y != nil {
 			t.Errorf("ScalarMult accepted the point %v", point)
+		}
+	}
+}
+
+// TestCurveScalars checks that only scalars in the range [1, N) are used.
+func TestCurveScalars(t *testing.T) {
+	curve := S256()
+	params := curve.Params()
+	for _, scalar := range []*big.Int{new(big.Int), params.N, new(big.Int).Add(params.N, big.NewInt(1))} {
+		if x, y := curve.ScalarMult(params.Gx, params.Gy, scalar.Bytes()); x != nil || y != nil {
+			t.Errorf("ScalarMult accepted the scalar %x", scalar)
+		}
+		if x, y := curve.ScalarBaseMult(scalar.Bytes()); x != nil || y != nil {
+			t.Errorf("ScalarBaseMult accepted the scalar %x", scalar)
+		}
+	}
+	last := new(big.Int).Sub(params.N, big.NewInt(1))
+	if x, _ := curve.ScalarBaseMult(last.Bytes()); x == nil || x.Cmp(params.Gx) != 0 {
+		t.Errorf("wrong result for the scalar N-1: %x", x)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("no panic for a scalar of 33 bytes")
+		}
+	}()
+	curve.ScalarBaseMult(make([]byte, 33))
+}
+
+// TestSignInvalidKey checks that only private keys in the range [1, N) are used.
+func TestSignInvalidKey(t *testing.T) {
+	key, err := GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := S256().Params().N
+	// The first 32 bytes of the last one are a valid key
+	for _, d := range []*big.Int{new(big.Int), n, new(big.Int).Lsh(big.NewInt(1), 256)} {
+		if _, err := Sign(testmsg, &ecdsa.PrivateKey{PublicKey: key.PublicKey, D: d}); err == nil {
+			t.Errorf("no error for the private key %x", d)
+		}
+	}
+}
+
+// TestSignatureValues checks that R and S have to be in the range [1, N).
+func TestSignatureValues(t *testing.T) {
+	// R = S = 1 is valid for the key that is recovered from it. So 1 + N would be valid
+	// too without a check.
+	valid := make([]byte, SignatureLength)
+	valid[31], valid[63] = 1, 1
+	pubkey, err := Ecrecover(testmsg, valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !VerifySignature(pubkey, testmsg, valid[:64]) {
+		t.Fatal("R = S = 1 is not valid")
+	}
+	n := S256().Params().N
+	for _, value := range []*big.Int{new(big.Int), n, new(big.Int).Add(n, big.NewInt(1))} {
+		for name, offset := range map[string]int{"R": 0, "S": 32} {
+			sig := common.CopyBytes(valid)
+			copy(sig[offset:], math.PaddedBigBytes(value, 32))
+			if VerifySignature(pubkey, testmsg, sig[:64]) {
+				t.Errorf("VerifySignature: valid for %s = %x", name, value)
+			}
+			for v := byte(0); v < 4; v++ {
+				sig[RecoveryIDOffset] = v
+				if _, err := Ecrecover(testmsg, sig); err == nil {
+					t.Errorf("Ecrecover: no error for %s = %x and recovery id %d", name, value, v)
+				}
+				if _, err := SigToPub(testmsg, sig); err == nil {
+					t.Errorf("SigToPub: no error for %s = %x and recovery id %d", name, value, v)
+				}
+			}
 		}
 	}
 }
