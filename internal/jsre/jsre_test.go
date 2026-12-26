@@ -77,15 +77,37 @@ func TestExec(t *testing.T) {
 	jsre.Stop(false)
 }
 
+// Tests that New and the event loop don't set up the runtime at the same time. Only the
+// race detector notices that.
+func TestNew(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		jsre := New("", os.Stdout)
+		val, err := jsre.Run(`[loadScript, inspect, setTimeout, clearTimeout].every(function(f) { return f instanceof Function })`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !val.ToBoolean() {
+			t.Fatal("a built-in function is missing")
+		}
+		jsre.Stop(false)
+	}
+}
+
 func TestNatto(t *testing.T) {
-	jsre, dir := newWithTestJS(t, `setTimeout(function(){msg = "testMsg"}, 1);`)
+	jsre, dir := newWithTestJS(t, `setTimeout(function(){msg = "testMsg"; done()}, 1);`)
 	defer os.RemoveAll(dir)
 
+	done := make(chan struct{})
+	jsre.Set("done", func() { close(done) })
 	err := jsre.Exec("test.js")
 	if err != nil {
 		t.Errorf("expected no error, got %v", err)
 	}
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("timer did not run")
+	}
 	val, err := jsre.Run("msg")
 	if err != nil {
 		t.Errorf("expected no error, got %v", err)

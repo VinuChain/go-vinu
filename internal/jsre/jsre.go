@@ -77,9 +77,13 @@ func New(assetPath string, output io.Writer) *JSRE {
 		stopEventLoop: make(chan bool),
 		vm:            goja.New(),
 	}
+	// The runtime can't be used by two goroutines at the same time, so this has to
+	// happen before the event loop starts.
+	re.vm.Set("loadScript", MakeCallback(re.vm, re.loadScript))
+	re.vm.Set("inspect", re.prettyPrintJS)
+
+	// From here on, the runtime belongs to the event loop.
 	go re.runEventLoop()
-	re.Set("loadScript", MakeCallback(re.vm, re.loadScript))
-	re.Set("inspect", re.prettyPrintJS)
 	return re
 }
 
