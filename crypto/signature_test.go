@@ -160,8 +160,8 @@ func TestSignInvalidKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	n := S256().Params().N
-	// The first 32 bytes of the last one are a valid key
-	for _, d := range []*big.Int{new(big.Int), n, new(big.Int).Lsh(big.NewInt(1), 256)} {
+	// Modulo N, the third one is a valid key. So are the first 32 bytes of the last one.
+	for _, d := range []*big.Int{new(big.Int), n, new(big.Int).Add(n, big.NewInt(1)), new(big.Int).Lsh(big.NewInt(1), 256)} {
 		if _, err := Sign(testmsg, &ecdsa.PrivateKey{PublicKey: key.PublicKey, D: d}); err == nil {
 			t.Errorf("no error for the private key %x", d)
 		}

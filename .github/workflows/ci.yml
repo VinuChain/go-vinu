@@ -63,13 +63,16 @@ jobs:
           set -o pipefail
           known="cmd/abigen cmd/bootnode cmd/checkpoint-admin cmd/clef cmd/ethkey cmd/evm cmd/faucet cmd/geth cmd/utils eth/tracers"
           go list -f '{{.ImportPath}} {{join .Deps " "}}' ./... > "$RUNNER_TEMP/packages"
-          duktape=$(grep /go-duktape "$RUNNER_TEMP/packages" | cut -d' ' -f1 | sed "s|^$(go list -m)/||" | xargs)
+          duktape=$(awk '/\/go-duktape/ {print $1}' "$RUNNER_TEMP/packages" | sed "s|^$(go list -m)/||" | xargs)
           if [ "$duktape" != "$known" ]; then
             echo "::error::Packages that depend on go-duktape have changed. Expected: $known. Found: $duktape"
             exit 1
           fi
-          packages=$(grep -v /go-duktape "$RUNNER_TEMP/packages" | cut -d' ' -f1)
-          test -n "$packages"
+          packages=$(awk '!/\/go-duktape/ {print $1}' "$RUNNER_TEMP/packages")
+          if [ -z "$packages" ]; then
+            echo "::error::Found no package to build without cgo"
+            exit 1
+          fi
           echo "$(wc -l <<< "$packages") of $(wc -l < "$RUNNER_TEMP/packages") packages"
           go build $packages
           go test ./crypto/...

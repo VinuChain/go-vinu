@@ -18,7 +18,7 @@ devp2p and snap peer input is reachable.
 | CVE-2026-22862 | v1.16.8 | Applied: ECIES rejects ciphertext shorter than the public key, MAC, and AES block before slicing the IV; `TestDecryptRejectsShortCiphertext` covers it. |
 | CVE-2026-22868 | v1.16.8 | Not applicable: this fork has no blob transaction implementation or KZG verifier, rejects type `0x03` in both full and light transaction pools, and VinuChain does not use geth's transaction fetcher. |
 | CVE-2026-26313 | v1.17.0 | Applied to the reachable snap protocol: response lists and nested trie-node request paths remain raw until their encoded byte and item counts are bounded; focused tests cover each limit. The unregistered geth `eth` handlers need no backport. |
-| CVE-2026-26314 | v1.16.9 | Applied on the supported Linux/CGO path: `BitCurve.IsOnCurve` rejects non-canonical coordinates and the C scalar multiplier checks field parsing; focused tests cover coordinates at the field prime. |
+| CVE-2026-26314 | v1.16.9 | Applied: with CGO, `BitCurve.IsOnCurve` rejects non-canonical coordinates and the C scalar multiplier checks field parsing. Without CGO, `btCurve` has the same coordinate check. Focused tests cover coordinates at the field prime in both builds. |
 | CVE-2026-26315 | v1.16.9 | Applied in `407a9c5ca`: ECIES validates peer coordinates before ECDH; off-curve and nil-coordinate regression tests cover it. |
 
 In the consumer module `VinuChain/VinuChain`, the effective fork version and
@@ -32,9 +32,9 @@ These patches affect unauthenticated network parsing only. They do not change
 the EVM, state transition, receipt encoding, chain rules, activation heights,
 or protocol capability names.
 
-Release binaries require Linux/CGO. The inherited non-CGO signature backend
-does not compile against the current btcec dependency and is not a supported
-VinuChain build target; no advisory disposition relies on it.
+Release binaries require Linux/CGO. The non-CGO signature backend compiles, and
+CI builds and tests it, but it is not a supported VinuChain release target. No
+advisory disposition relies on it alone.
 
 The generic `FeeRefundActive` torn-root interleaving remains real and covered by
 a stress test. It is not reachable in VinuChain's release path: mainnet already
