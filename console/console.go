@@ -131,8 +131,8 @@ func (c *Console) init(preload []string) error {
 	for _, path := range preload {
 		if err := c.jsre.Exec(path); err != nil {
 			failure := err.Error()
-			if gojaErr, ok := err.(*goja.Exception); ok {
-				failure = gojaErr.String()
+			if jsErr, ok := err.(*jsre.Error); ok {
+				failure = jsErr.String()
 			}
 			return fmt.Errorf("%s: %v", path, failure)
 		}
@@ -172,14 +172,13 @@ func (c *Console) initWeb3(bridge *bridge) error {
 	if _, err := c.jsre.Run("var Web3 = require('web3');"); err != nil {
 		return fmt.Errorf("web3 require: %v", err)
 	}
-	var err error
 	c.jsre.Do(func(vm *goja.Runtime) {
 		transport := vm.NewObject()
 		transport.Set("send", jsre.MakeCallback(vm, bridge.Send))
 		transport.Set("sendAsync", jsre.MakeCallback(vm, bridge.Send))
 		vm.Set("_consoleWeb3Transport", transport)
-		_, err = vm.RunString("var web3 = new Web3(_consoleWeb3Transport)")
 	})
+	_, err := c.jsre.Run("var web3 = new Web3(_consoleWeb3Transport)")
 	return err
 }
 

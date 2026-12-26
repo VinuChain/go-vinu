@@ -67,6 +67,57 @@ type evalReq struct {
 	done chan bool
 }
 
+// Error is an exception that JS code has thrown. Turning an exception into text can run
+// JS code, which only the event loop may do. So Error holds the finished text.
+type Error struct {
+	msg   string
+	trace string
+	cause error
+}
+
+// Error returns the message and where it was thrown.
+func (e *Error) Error() string { return e.msg }
+
+// String returns the message and the whole stack trace.
+func (e *Error) String() string { return e.trace }
+
+// Unwrap returns the error of a Go function, if the exception came from one.
+func (e *Error) Unwrap() error { return e.cause }
+
+// noErrorText replaces the text of an exception that can't be turned into text, such as
+// Object.create(null) or an object whose toString fails.
+const noErrorText = "JavaScript exception without a text"
+
+// exportError makes an error usable outside of the event loop. It must be called on it.
+func exportError(vm *goja.Runtime, err error) error {
+	ex, ok := err.(*goja.Exception)
+	if !ok {
+		return err
+	}
+	e := new(Error)
+	// JS code that fails in here panics
+	if vm.Try(func() { e.msg, e.trace = ex.Error(), ex.String() }) != nil {
+		e.msg, e.trace = noErrorText, noErrorText
+	}
+	vm.Try(func() { e.cause = goCause(ex) })
+	return e
+}
+
+// goCause returns the error of a Go function that an exception came from, or nil. An
+// exception can pass through several Go functions. It is never returned itself, because
+// it uses the runtime.
+func goCause(ex *goja.Exception) error {
+	for i := 0; i < 10; i++ {
+		cause := ex.Unwrap()
+		inner, ok := cause.(*goja.Exception)
+		if !ok {
+			return cause
+		}
+		ex = inner
+	}
+	return nil
+}
+
 // runtime must be stopped with Stop() after use and cannot be used after stopping
 func New(assetPath string, output io.Writer) *JSRE {
 	re := &JSRE{
@@ -251,9 +302,12 @@ func (re *JSRE) Exec(file string) error {
 	return re.Compile(file, string(code))
 }
 
-// Run runs a piece of JS code.
+// Run runs a piece of JS code. If the code throws an exception, the error is an *Error.
 func (re *JSRE) Run(code string) (v goja.Value, err error) {
-	re.Do(func(vm *goja.Runtime) { v, err = vm.RunString(code) })
+	re.Do(func(vm *goja.Runtime) {
+		v, err = vm.RunString(code)
+		err = exportError(vm, err)
+	})
 	return v, err
 }
 
@@ -287,9 +341,13 @@ func (re *JSRE) Evaluate(code string, w io.Writer) {
 	})
 }
 
-// Compile compiles and then runs a piece of JS code.
+// Compile compiles and then runs a piece of JS code. If the code throws an exception, the
+// error is an *Error.
 func (re *JSRE) Compile(filename string, src string) (err error) {
-	re.Do(func(vm *goja.Runtime) { _, err = compileAndRun(vm, filename, src) })
+	re.Do(func(vm *goja.Runtime) {
+		_, err = compileAndRun(vm, filename, src)
+		err = exportError(vm, err)
+	})
 	return err
 }
 
