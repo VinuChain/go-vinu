@@ -688,16 +688,22 @@ func (db *StateDB) ForEachStorage(addr common.Address, cb func(key, value common
 
 // Copy creates a deep, independent copy of the state.
 // Snapshots of the copied state cannot be applied to the copy.
+//
+// Storage replaced with SetStorage (for debugging calls) is not copied.
 func (s *StateDB) Copy() *StateDB {
 	// Copy all the basic fields, initialize the memory ones
 	state := &StateDB{
 		db:                  s.db,
 		trie:                s.db.CopyTrie(s.trie),
+		originalRoot:        s.originalRoot,
 		stateObjects:        make(map[common.Address]*stateObject, len(s.journal.dirties)),
 		stateObjectsPending: make(map[common.Address]struct{}, len(s.stateObjectsPending)),
 		stateObjectsDirty:   make(map[common.Address]struct{}, len(s.journal.dirties)),
 		createdObjects:      make(map[common.Address]struct{}, len(s.createdObjects)),
+		dbErr:               s.dbErr,
 		refund:              s.refund,
+		thash:               s.thash,
+		txIndex:             s.txIndex,
 		logs:                make(map[common.Hash][]*types.Log, len(s.logs)),
 		logSize:             s.logSize,
 		preimages:           make(map[common.Hash][]byte, len(s.preimages)),
@@ -770,6 +776,7 @@ func (s *StateDB) Copy() *StateDB {
 		// and force the miner to operate trie-backed only
 		state.snaps = s.snaps
 		state.snap = s.snap
+		state.snapMaxLayers = s.snapMaxLayers
 		// deep copy needed
 		state.snapDestructs = make(map[common.Hash]struct{})
 		for k, v := range s.snapDestructs {
