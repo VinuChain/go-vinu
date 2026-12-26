@@ -53,6 +53,29 @@ jobs:
           cache: false
       - name: go build ./...
         run: go build ./...
+      # Without cgo, other files are compiled, such as crypto/signature_nocgo.go.
+      # go-duktape needs cgo, so eth/tracers and the programs that import it can't be
+      # built this way. If another package starts to depend on it, this step fails.
+      - name: go build and crypto tests without cgo
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -o pipefail
+          known="cmd/abigen cmd/bootnode cmd/checkpoint-admin cmd/clef cmd/ethkey cmd/evm cmd/faucet cmd/geth cmd/utils eth/tracers"
+          go list -f '{{.ImportPath}} {{join .Deps " "}}' ./... > "$RUNNER_TEMP/packages"
+          duktape=$(awk '/\/go-duktape/ {print $1}' "$RUNNER_TEMP/packages" | sed "s|^$(go list -m)/||" | xargs)
+          if [ "$duktape" != "$known" ]; then
+            echo "::error::Packages that depend on go-duktape have changed. Expected: $known. Found: $duktape"
+            exit 1
+          fi
+          packages=$(awk '!/\/go-duktape/ {print $1}' "$RUNNER_TEMP/packages")
+          if [ -z "$packages" ]; then
+            echo "::error::Found no package to build without cgo"
+            exit 1
+          fi
+          echo "$(wc -l <<< "$packages") of $(wc -l < "$RUNNER_TEMP/packages") packages"
+          go build $packages
+          go test ./crypto/...
       - name: go vet (fork-touched packages)
         run: go vet ./core/... ./rpc/... ./internal/ethapi/... ./crypto/... ./eth/protocols/snap
 

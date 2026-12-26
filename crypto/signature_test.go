@@ -19,6 +19,7 @@ package crypto
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"math/big"
 	"reflect"
 	"testing"
 
@@ -41,6 +42,163 @@ func TestEcrecover(t *testing.T) {
 	}
 	if !bytes.Equal(pubkey, testpubkey) {
 		t.Errorf("pubkey mismatch: want: %x have: %x", testpubkey, pubkey)
+	}
+}
+
+// TestEcrecoverInvalidRecoveryID checks that recovery ids above 3 are rejected.
+// The pure-Go backend must not accept the compressed-key codes 4-7 of the
+// underlying compact signature format.
+func TestEcrecoverInvalidRecoveryID(t *testing.T) {
+	sig := common.CopyBytes(testsig)
+	for v := 4; v < 256; v++ {
+		sig[RecoveryIDOffset] = byte(v)
+		if _, err := Ecrecover(testmsg, sig); err == nil {
+			t.Errorf("Ecrecover: no error for recovery id %d", v)
+		}
+		if _, err := SigToPub(testmsg, sig); err == nil {
+			t.Errorf("SigToPub: no error for recovery id %d", v)
+		}
+	}
+}
+
+// TestSignature checks a signature that both builds have to create byte by byte.
+func TestSignature(t *testing.T) {
+	key, err := HexToECDSA("289c2857d4598e37fb9647507e47a309d6133539bf21a8b9cb6df88fd5232032")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := hexutil.MustDecode("0x9defa1c2b4651bb84078f886927d9437601f2fa7cab434321fee78463415b22501edb8bedea423ceefab7537ca516f25e9a1f24e34adc42ee9377a5d78e8534600")
+	sig, err := Sign(testmsg, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(sig, want) {
+		t.Errorf("wrong signature: got %x, want %x", sig, want)
+	}
+}
+
+// TestHashLength checks that only hashes of 32 bytes are accepted.
+func TestHashLength(t *testing.T) {
+	key, err := GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, hash := range [][]byte{nil, testmsg[:31], append(common.CopyBytes(testmsg), 0)} {
+		if _, err := Ecrecover(hash, testsig); err == nil {
+			t.Errorf("Ecrecover: no error for a hash of %d bytes", len(hash))
+		}
+		if _, err := SigToPub(hash, testsig); err == nil {
+			t.Errorf("SigToPub: no error for a hash of %d bytes", len(hash))
+		}
+		if _, err := Sign(hash, key); err == nil {
+			t.Errorf("Sign: no error for a hash of %d bytes", len(hash))
+		}
+		if VerifySignature(testpubkey, hash, testsig[:64]) {
+			t.Errorf("VerifySignature: valid for a hash of %d bytes", len(hash))
+		}
+	}
+}
+
+// TestCurveCoordinates checks that a point with coordinates outside of [0, P) is rejected,
+// even if it is the same point modulo P.
+func TestCurveCoordinates(t *testing.T) {
+	curve := S256()
+	x, y, p := curve.Params().Gx, curve.Params().Gy, curve.Params().P
+	if !curve.IsOnCurve(x, y) {
+		t.Fatal("generator is not on the curve")
+	}
+	add, neg := func(a *big.Int) *big.Int { return new(big.Int).Add(a, p) }, func(a *big.Int) *big.Int { return new(big.Int).Neg(a) }
+
+	// Points with x = 1 and y = 1. These coordinates still have 256 bits after adding P.
+	one := big.NewInt(1)
+	y1 := math.MustParseBig256("0x4218f20ae6c646b363db68605822fb14264ca8d2587fdd6fbc750d587e76a7ee")
+	x1 := math.MustParseBig256("0x1fe1e5ef3fceb5c135ab7741333ce5a6e80d68167653f6b2b24bcbcfaaaff507")
+	if !curve.IsOnCurve(one, y1) || !curve.IsOnCurve(x1, one) {
+		t.Fatal("point with x = 1 or y = 1 is not on the curve")
+	}
+	for _, point := range [][2]*big.Int{
+		{add(x), y}, {x, add(y)}, {neg(x), y}, {x, neg(y)}, {nil, y}, {x, nil},
+		{add(one), y1}, {x1, add(one)},
+	} {
+		if curve.IsOnCurve(point[0], point[1]) {
+			t.Errorf("point %v is on the curve", point)
+		}
+		if x, y := curve.ScalarMult(point[0], point[1], []byte{1}); x != nil || y != nil {
+			t.Errorf("ScalarMult accepted the point %v", point)
+		}
+	}
+}
+
+// TestCurveScalars checks that only scalars in the range [1, N) are used.
+func TestCurveScalars(t *testing.T) {
+	curve := S256()
+	params := curve.Params()
+	for _, scalar := range []*big.Int{new(big.Int), params.N, new(big.Int).Add(params.N, big.NewInt(1))} {
+		if x, y := curve.ScalarMult(params.Gx, params.Gy, scalar.Bytes()); x != nil || y != nil {
+			t.Errorf("ScalarMult accepted the scalar %x", scalar)
+		}
+		if x, y := curve.ScalarBaseMult(scalar.Bytes()); x != nil || y != nil {
+			t.Errorf("ScalarBaseMult accepted the scalar %x", scalar)
+		}
+	}
+	last := new(big.Int).Sub(params.N, big.NewInt(1))
+	if x, _ := curve.ScalarBaseMult(last.Bytes()); x == nil || x.Cmp(params.Gx) != 0 {
+		t.Errorf("wrong result for the scalar N-1: %x", x)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("no panic for a scalar of 33 bytes")
+		}
+	}()
+	curve.ScalarBaseMult(make([]byte, 33))
+}
+
+// TestSignInvalidKey checks that only private keys in the range [1, N) are used.
+func TestSignInvalidKey(t *testing.T) {
+	key, err := GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := S256().Params().N
+	// Modulo N, the third one is a valid key. So are the first 32 bytes of the last one.
+	for _, d := range []*big.Int{new(big.Int), n, new(big.Int).Add(n, big.NewInt(1)), new(big.Int).Lsh(big.NewInt(1), 256)} {
+		if _, err := Sign(testmsg, &ecdsa.PrivateKey{PublicKey: key.PublicKey, D: d}); err == nil {
+			t.Errorf("no error for the private key %x", d)
+		}
+	}
+}
+
+// TestSignatureValues checks that R and S have to be in the range [1, N).
+func TestSignatureValues(t *testing.T) {
+	// R = S = 1 is valid for the key that is recovered from it. So 1 + N would be valid
+	// too without a check.
+	valid := make([]byte, SignatureLength)
+	valid[31], valid[63] = 1, 1
+	pubkey, err := Ecrecover(testmsg, valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !VerifySignature(pubkey, testmsg, valid[:64]) {
+		t.Fatal("R = S = 1 is not valid")
+	}
+	n := S256().Params().N
+	for _, value := range []*big.Int{new(big.Int), n, new(big.Int).Add(n, big.NewInt(1))} {
+		for name, offset := range map[string]int{"R": 0, "S": 32} {
+			sig := common.CopyBytes(valid)
+			copy(sig[offset:], math.PaddedBigBytes(value, 32))
+			if VerifySignature(pubkey, testmsg, sig[:64]) {
+				t.Errorf("VerifySignature: valid for %s = %x", name, value)
+			}
+			for v := byte(0); v < 4; v++ {
+				sig[RecoveryIDOffset] = v
+				if _, err := Ecrecover(testmsg, sig); err == nil {
+					t.Errorf("Ecrecover: no error for %s = %x and recovery id %d", name, value, v)
+				}
+				if _, err := SigToPub(testmsg, sig); err == nil {
+					t.Errorf("SigToPub: no error for %s = %x and recovery id %d", name, value, v)
+				}
+			}
+		}
 	}
 }
 
