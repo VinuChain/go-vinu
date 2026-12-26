@@ -151,9 +151,40 @@ func TestErrorCause(t *testing.T) {
 	cause := errors.New("testMsg")
 	jsre.Do(func(vm *goja.Runtime) {
 		vm.Set("fail", MakeCallback(vm, func(Call) (goja.Value, error) { return nil, cause }))
+		// This one passes the exception on, as the bridge of the console does
+		vm.Set("failAgain", MakeCallback(vm, func(Call) (goja.Value, error) { return vm.RunString("fail()") }))
 	})
-	if _, err := jsre.Run("fail()"); !errors.Is(err, cause) {
-		t.Errorf("got %v, want %v", err, cause)
+	for _, code := range []string{"fail()", "failAgain()"} {
+		_, err := jsre.Run(code)
+		if !errors.Is(err, cause) {
+			t.Errorf("%s: got %v, want %v", code, err, cause)
+		}
+		if ex := new(goja.Exception); errors.As(err, &ex) {
+			t.Errorf("%s: the error contains an exception, which uses the runtime", code)
+		}
+	}
+}
+
+// Tests that an exception that can't be turned into text doesn't end the process.
+func TestErrorWithoutText(t *testing.T) {
+	jsre := New("", os.Stdout)
+	defer jsre.Stop(false)
+
+	for _, code := range []string{
+		`throw Object.create(null)`,
+		`throw {toString: function() { throw "again" }}`,
+		`throw {toString: function() { return {} }, valueOf: null}`,
+	} {
+		_, runErr := jsre.Run(code)
+		for _, err := range []error{runErr, jsre.Compile("test.js", code)} {
+			if err == nil || err.Error() != noErrorText || err.(fmt.Stringer).String() != noErrorText {
+				t.Errorf("%s: got %v, want %q", code, err, noErrorText)
+			}
+		}
+		// The runtime has to keep working
+		if val, err := jsre.Run("1 + 1"); err != nil || val.ToInteger() != 2 {
+			t.Errorf("%s: got %v, %v afterwards", code, val, err)
+		}
 	}
 }
 
