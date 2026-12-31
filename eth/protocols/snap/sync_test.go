@@ -1712,3 +1712,23 @@ func TestSlotEstimation(t *testing.T) {
 		}
 	}
 }
+
+// Tests that a sync status can be loaded while a peer delivers bytecodes. Run it
+// with the race detector.
+func TestLoadSyncStatusDuringDelivery(t *testing.T) {
+	syncer := NewSyncer(rawdb.NewMemoryDatabase())
+	syncer.saveSyncStatus()
+
+	peer := newTestPeer("peer", t, func() {})
+	done := make(chan error)
+	go func() {
+		done <- syncer.OnByteCodes(peer, 0, nil)
+	}()
+	syncer.loadSyncStatus()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !syncer.snapped {
+		t.Error("finished sync status was not loaded")
+	}
+}
