@@ -8,7 +8,7 @@ this fork to **VinuChain**, not to the Ethereum bug bounty program.
 This branch (`master`) is an old go-ethereum snapshot and is **not** maintained.
 The supported code is on branch
 [`elemont`](https://github.com/VinuChain/go-vinu/tree/elemont), in the newest
-`-quota` tag.
+`v1.20.x-quota` tag.
 
 ## Reporting a Vulnerability
 
