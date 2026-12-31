@@ -17,7 +17,7 @@ so downstream `replace` directives keep working.
 | Upstream lineage | `ethereum/go-ethereum` → `Fantom-foundation/go-ethereum` (Opera/Lachesis) → `VinuChain/go-vinu` |
 | Base version | **geth v1.10.8** (`params/version.go`: 1.10.8) |
 | Merge-base | `39f2942b5902c9dbe4d4a74dea5a50f7e08380c4` on `Fantom-foundation/go-ethereum` `develop-1.10.8` (2023-07-28) |
-| Toolchain | Go 1.25.8 (`go.mod`) |
+| Toolchain | Go 1.25.13 (`go.mod`) |
 
 The fork remotes are:
 - `origin` = `https://github.com/VinuChain/go-vinu.git`
@@ -145,7 +145,8 @@ Policy:
    applicable / needs-decision) in [`SECURITY-TRIAGE.md`](./SECURITY-TRIAGE.md),
    and only clearly-applicable + cleanly-cherry-pickable fixes are applied, with
    an upstream commit reference and tests.
-3. **p2p / sync / discovery** code is inherited unmodified from the 1.10.8 base.
+3. **p2p / sync / discovery** code is inherited from the 1.10.8 base, with
+   the security fixes from point 2.
    Whether the VinuChain node actually runs this repo's devp2p server determines
    whether the inherited p2p DoS CVEs apply at all; see `SECURITY-TRIAGE.md`.
 4. **Merge only on green CI:** every pull request, and every push to `elemont` or
