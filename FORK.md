@@ -2,8 +2,8 @@
 
 `go-vinu` is the VinuChain execution-layer fork of go-ethereum. It is consumed
 **as a library** by the VinuChain node (an Opera/Lachesis-style consumer, chain
-ID 206) for the EVM, state, receipt/transaction types, and JSON-RPC. The
-`cmd/geth` binary still builds but is **not** the production binary.
+ID 207, testnet 206) for the EVM, state, receipt/transaction types, and JSON-RPC.
+The `cmd/geth` binary still builds but is **not** the production binary.
 
 The Go module path `github.com/ethereum/go-ethereum` is intentionally retained
 so downstream `replace` directives keep working.
@@ -15,7 +15,7 @@ so downstream `replace` directives keep working.
 | | |
 |---|---|
 | Upstream lineage | `ethereum/go-ethereum` → `Fantom-foundation/go-ethereum` (Opera/Lachesis) → `VinuChain/go-vinu` |
-| Base version | **geth v1.10.8** (`params/version.go`: 1.10.8-stable) |
+| Base version | **geth v1.10.8** (`params/version.go`: 1.10.8) |
 | Merge-base | `39f2942b5902c9dbe4d4a74dea5a50f7e08380c4` on `Fantom-foundation/go-ethereum` `develop-1.10.8` (2023-07-28) |
 | Toolchain | Go 1.25.8 (`go.mod`) |
 
@@ -24,7 +24,7 @@ The fork remotes are:
 - `upstream` = `https://github.com/Fantom-foundation/go-ethereum.git`
 
 > **Default branch caveat:** the live fork delta lives on branch `elemont`
-> (tagged `v1.20.24-quota`). The GitHub default branch `master` is an ancient
+> (newest `v1.20.x-quota` tag). The GitHub default branch `master` is an ancient
 > geth-1.9.6-era snapshot and does **not** reflect production code. Audit and
 > integrate against `elemont`. (Audit finding M4.)
 
@@ -157,8 +157,6 @@ Policy:
 
 ### Version identity
 
-`params/version.go` currently reports `1.10.8-stable` (surfaced via
-`web3_clientVersion`) while release tags reach `v1.20.24-quota` (audit L2). The
-base-version number documents the geth lineage; the `-quota` tag documents the
-VinuChain release. These should be reconciled into a single Vinu-identifiable
-client-version string.
+`params/version.go` reports `1.10.8-vinu-v1.20.26-quota` (audit L2). The numbers
+are the geth base version and the metadata is the VinuChain release tag. Update
+`VersionMeta` with every new tag.

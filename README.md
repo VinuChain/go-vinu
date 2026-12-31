@@ -5,7 +5,7 @@ VinuChain's fork of [go-ethereum](https://github.com/ethereum/go-ethereum), prov
 The Go module path remains `github.com/ethereum/go-ethereum` for compatibility with the upstream import graph. VinuChain's `go.mod` consumes this fork via a `replace` directive:
 
 ```
-replace github.com/ethereum/go-ethereum => github.com/VinuChain/go-vinu v1.20.24-quota
+replace github.com/ethereum/go-ethereum => github.com/VinuChain/go-vinu v1.20.26-quota
 ```
 
 ## Why the fork?
@@ -97,7 +97,7 @@ pull request and on pushes to `elemont` and `audit-impl` — see [`.github/workf
 
 ## Versioning
 
-Tags follow the pattern `v1.20.X-quota` to indicate the VinuChain quota/payback feature branch. The current tip is **`v1.20.24-quota`**; run `git tag | grep quota` for the full list and see [FORK.md](FORK.md) for the delta.
+Tags follow the pattern `v1.20.X-quota` to indicate the VinuChain quota/payback feature branch. The current release is **`v1.20.26-quota`**; run `git tag | grep quota` for the full list and see [FORK.md](FORK.md) for the delta.
 
 > **Branch caveat:** the live fork delta is on branch `elemont`. The GitHub
 > default branch `master` is an ancient geth-1.9.6-era snapshot and does not
@@ -105,6 +105,7 @@ Tags follow the pattern `v1.20.X-quota` to indicate the VinuChain quota/payback 
 
 | Tag | Description |
 |-----|-------------|
+| `v1.20.25-quota`, `v1.20.26-quota` | Security fixes backported from geth up to v1.17 (peer and snap message limits, curve point checks), VinuChain release tag in the version metadata |
 | `v1.20.9-quota` → `v1.20.24-quota` | 2026 hardening + EVM-backport campaign: Shanghai/Cancun-subset/Prague behind VinuBLS/VinuLatestEVM switches, RPC/crypto hardening, CI (see [FORK.md](FORK.md)) |
 | `v1.20.8-quota` | Remove docker/docker CVE dependency, Go 1.25.8, full dep alignment |
 | `v1.20.7-quota` | Dependency alignment: Go 1.25.8, golang.org/x/*, protobuf |

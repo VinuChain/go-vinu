@@ -1,13 +1,13 @@
 # Security Policy
 
 This is **go-vinu**, the VinuChain execution-layer fork of go-ethereum. It is
-consumed as a library by the VinuChain node (chain ID 206). Vulnerabilities in
-this fork should be reported to **VinuChain**, not to the upstream
-ethereum/go-ethereum bug-bounty program.
+consumed as a library by the VinuChain node (chain ID 207, testnet 206).
+Vulnerabilities in this fork should be reported to **VinuChain**, not to the
+upstream ethereum/go-ethereum bug-bounty program.
 
 ## Supported Versions
 
-The supported code is on branch `elemont` (newest `-quota` tag). The
+The supported code is on branch `elemont` (newest `v1.20.x-quota` tag). The
 GitHub default branch `master` is an ancient (geth-1.9.6-era) snapshot and is
 **not** maintained — do not report or audit against it.
 
