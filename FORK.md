@@ -147,8 +147,8 @@ Policy:
    an upstream commit reference and tests.
 3. **p2p / sync / discovery** code is inherited from the 1.10.8 base, with
    the security fixes from point 2.
-   Whether the VinuChain node actually runs this repo's devp2p server determines
-   whether the inherited p2p DoS CVEs apply at all; see `SECURITY-TRIAGE.md`.
+   The VinuChain node runs this repo's devp2p server, so peer input is reachable;
+   see `SECURITY-TRIAGE.md` for each CVE.
 4. **Merge only on green CI:** every pull request, and every push to `elemont` or
    `audit-impl`, runs build + vet + the fork-touched test packages + the race
    detector (`.github/workflows/ci.yml`). GitHub does not enforce this: `elemont`
