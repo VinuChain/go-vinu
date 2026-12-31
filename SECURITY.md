@@ -1,13 +1,13 @@
 # Security Policy
 
 This is **go-vinu**, the VinuChain execution-layer fork of go-ethereum. It is
-consumed as a library by the VinuChain node (chain ID 206). Vulnerabilities in
-this fork should be reported to **VinuChain**, not to the upstream
-ethereum/go-ethereum bug-bounty program.
+consumed as a library by the VinuChain node (chain ID 207, testnet 206).
+Vulnerabilities in this fork should be reported to **VinuChain**, not to the
+upstream ethereum/go-ethereum bug-bounty program.
 
 ## Supported Versions
 
-The supported code is on branch `elemont` (current tag `v1.20.24-quota`). The
+The supported code is on branch `elemont` (newest `v1.20.x-quota` tag). The
 GitHub default branch `master` is an ancient (geth-1.9.6-era) snapshot and is
 **not** maintained — do not report or audit against it.
 
@@ -15,11 +15,12 @@ GitHub default branch `master` is an ancient (geth-1.9.6-era) snapshot and is
 
 **Please do not file a public issue or PR describing the vulnerability.**
 
-Report security issues privately to the VinuChain team via:
+Report it privately on GitHub:
+[**Report a vulnerability**](https://github.com/VinuChain/go-vinu/security/advisories/new).
+Only you and the maintainers can see the report. You need a GitHub account.
 
-- GitHub private vulnerability reporting on this repository
-  (`Security` → `Report a vulnerability`), or
-- the VinuChain security contact listed at <https://vinuchain.org>.
+If you can't use GitHub, write to <hello@vinuchain.org> and ask for a private
+contact. Don't put details of the vulnerability in that email.
 
 Please include the affected version/commit, a description, and reproduction
 steps or a proof-of-concept where possible.
